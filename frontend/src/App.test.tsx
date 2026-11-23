@@ -106,9 +106,21 @@ describe('App（聊天式）', () => {
       currentTermStatus: 'queued',
     };
     mockFetch([
-      ['GET', '/api/terms/lookup', { code: 'TERM_NOT_FOUND', message: '术语不存在' }, 404],
-      ['POST', '/api/terms', term],
-      ['POST', '/api/queue', { termId: 't1', position: 1 }],
+      ['POST', '/api/goals/propose', {
+        goal: '幂等',
+        plan: {
+          nodes: [
+            { name: '重试', status: 'unknown', why: '幂等用来兜住重试' },
+            { name: '幂等', status: 'unknown', why: '本次目标' },
+          ],
+          edges: [{ from: '重试', to: '幂等', type: 'prerequisite', why: '先懂重试' }],
+          order: ['重试', '幂等'],
+          rationale: '幂等是重试的前提',
+        },
+      }],
+      ['POST', '/api/goals/apply', {
+        goal: '幂等', goalTermId: 't1', createdNodes: 2, createdEdges: 1, order: ['重试', '幂等'],
+      }],
       ['POST', '/api/sessions', session],
       ['GET', '/api/terms/t1/teach/stream', SSE_TEACH],
       ['GET', '/api/sessions/s1', session],
@@ -116,10 +128,17 @@ describe('App（聊天式）', () => {
     ]);
 
     render(<App />);
-    fireEvent.change(screen.getByPlaceholderText(/输入你想学的知识点/), {
+    fireEvent.change(screen.getByPlaceholderText(/说一个想学的知识点/), {
       target: { value: '我想学幂等' },
     });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    // ① 先出路径卡，等你点头
+    expect(await screen.findByText(/为了学会「幂等」/)).toBeInTheDocument();
+    expect(screen.getByText('重试')).toBeInTheDocument();
+
+    // ② 点头后才落库并开始讲解
+    fireEvent.click(screen.getByRole('button', { name: /就这样/ }));
 
     expect(
       await screen.findByText('幂等指同一请求重复执行对状态影响相同。', {}, { timeout: 4000 }),
@@ -127,5 +146,28 @@ describe('App（聊天式）', () => {
     await waitFor(() =>
       expect(screen.getByText(/本段引入新术语：进程/)).toBeInTheDocument(),
     );
+  });
+
+  it('路径卡可以点「先等等」取消，不落库', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const fetchMock = mockFetch([
+      ['POST', '/api/goals/propose', {
+        goal: '幂等',
+        plan: { nodes: [{ name: '幂等', status: 'unknown', why: '目标' }], edges: [], order: ['幂等'], rationale: '' },
+      }],
+    ]);
+
+    render(<App />);
+    fireEvent.change(screen.getByPlaceholderText(/说一个想学的知识点/), {
+      target: { value: '我想学幂等' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: '先等等' }));
+
+    await waitFor(() => expect(screen.getByText('未采用。')).toBeInTheDocument());
+    // 只有一次 propose 调用，没有 apply
+    const calls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(calls.some((u) => u.includes('/api/goals/apply'))).toBe(false);
   });
 });

@@ -239,3 +239,34 @@ export const confirmMastery = (termId: string, recitationId: string) =>
 
 export const retryBlocked = (termId: string) =>
   api<StudyResult>(`/api/terms/${termId}/retry`, { method: 'POST' });
+
+// ---------- 目标分解 ----------
+
+export type PlanNode = { name: string; status: string; why: string };
+export type PlanEdge = { from: string; to: string; type: string; why: string };
+export type Plan = {
+  nodes: PlanNode[];
+  edges: PlanEdge[];
+  order: string[];
+  rationale: string;
+};
+
+/** 让 Agent 规划一条学习路径（不落库）。 */
+export const proposeGoal = (goal: string) =>
+  api<{ goal: string; plan: Plan }>('/api/goals/propose', {
+    method: 'POST',
+    body: JSON.stringify({ goal }),
+  });
+
+/** 你点头后落库：建节点、建计划边、自动入队。 */
+export const applyGoal = (goal: string, plan: Plan) =>
+  api<{
+    goal: string;
+    goalTermId: string;
+    createdNodes: number;
+    createdEdges: number;
+    order: string[];
+  }>('/api/goals/apply', {
+    method: 'POST',
+    body: JSON.stringify({ goal, plan }),
+  });

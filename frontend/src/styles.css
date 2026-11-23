@@ -631,3 +631,69 @@ button.ghost {
 @keyframes caret-blink {
   50% { opacity: 0; }
 }
+
+/* ---------- 路径卡 ---------- */
+
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 260px;
+}
+
+.plan-head {
+  font-weight: 600;
+}
+
+.plan-order {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-order li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plan-index {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.plan-why {
+  color: var(--muted);
+  font-size: 13px;
+  flex-basis: 100%;
+  padding-left: 28px;
+}
+
+.plan-edges {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}

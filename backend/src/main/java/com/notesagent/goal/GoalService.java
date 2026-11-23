@@ -133,6 +133,8 @@ public class GoalService {
 
         return Map.of(
                 "goal", goal,
+                "goalTermId", ids.getOrDefault(TermNameNormalizer.key(goal), UUID.fromString(
+                        "00000000-0000-0000-0000-000000000000")).toString(),
                 "createdNodes", created,
                 "createdEdges", createdEdges,
                 "order", plan.order(),
