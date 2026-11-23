@@ -1,0 +1,22 @@
+package com.notesagent.agent.llm;
+
+/**
+ * LLM 调用端口（M4.7 Provider SPI）。
+ *
+ * <p>刻意只暴露"发一段提示、拿一段文本"这一个能力：
+ * - 不引入任何厂商 SDK（换供应商只换实现类，M32 的可替换要求）；
+ * - 结构化输出的约束**不在这里**，而在上层用 JSON Schema 强校验（M4.4）。
+ */
+public interface LlmClient {
+
+    /** 一次调用结果（文本 + 用量，用于成本追踪）。 */
+    record Completion(String text, int tokensIn, int tokensOut, String model) {
+    }
+
+    /**
+     * 同步调用。
+     *
+     * @throws LlmUnavailableException 网络/鉴权/限流等任何不可用情况
+     */
+    Completion complete(String systemPrompt, String userPrompt);
+}

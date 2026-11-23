@@ -15,6 +15,7 @@ import java.util.Set;
  * <p>本类刻意不依赖 Spring、不依赖数据库：版本表落库由后续切片接入，
  * 当前用内存实现先立住"不可变 + 必须指定版本"这两条语义。
  */
+@org.springframework.stereotype.Component
 public final class PromptRegistry {
 
     /** 一条提示词模板。 */

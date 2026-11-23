@@ -42,3 +42,14 @@ logging:
     root: INFO
     com.notesagent: INFO
     org.flywaydb: INFO
+
+# LLM 判定（M4.7 / 3b）。
+# 默认关闭 = fail-closed：没有判定服务就谁也别想"掌握"。
+# 密钥只从环境变量读，绝不写进本文件。
+llm:
+  enabled: ${LLM_ENABLED:false}
+  base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+  model: ${LLM_MODEL:deepseek-flash}
+  api-key: ${LLM_API_KEY:}
+  timeout-seconds: ${LLM_TIMEOUT_SECONDS:60}
+  repair-attempts: 2

@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * 为什么先立内存版：让"每次调用都记录"成为**代码结构上的事实**，
  * 而不是等表建好再补埋点——后者通常就补漏了。
  */
+@org.springframework.stereotype.Component
 public final class TraceRecorder {
 
     /** 一条调用轨迹。 */

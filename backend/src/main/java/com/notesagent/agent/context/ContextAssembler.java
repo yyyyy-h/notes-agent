@@ -21,6 +21,7 @@ import java.util.Set;
  * <p>关键约束（P44）：**judge 角色不得出现 Z3 之外的私有材料**，且装配结果的分区键集合必须固定。
  * 本类不调模型、不读库，纯函数。
  */
+@org.springframework.stereotype.Component
 public final class ContextAssembler {
 
     /** 信任分区。Z0 最高信任，Z3 不可信。 */
