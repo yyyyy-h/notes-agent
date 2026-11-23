@@ -170,4 +170,34 @@ describe('App（聊天式）', () => {
     const calls = fetchMock.mock.calls.map((c) => String(c[0]));
     expect(calls.some((u) => u.includes('/api/goals/apply'))).toBe(false);
   });
+
+  it('左侧列出历史对话，点开能读回消息', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    mockFetch([
+      ['GET', '/api/conversations', {
+        items: [
+          { id: 'c1', title: '线程学习', updatedAt: '2025-01-01', messageCount: 3 },
+          { id: 'c2', title: '求导是什么', updatedAt: '2025-01-02', messageCount: 1 },
+        ],
+        total: 2,
+      }],
+      ['GET', '/api/conversations/c1/messages', { items: [], total: 0 }],
+      ['GET', '/api/conversations/c2/messages', {
+        items: [
+          { id: 'm1', role: 'you', content: '求导是什么', meta: null, createdAt: '' },
+        ],
+        total: 1,
+      }],
+    ]);
+
+    render(<App />);
+
+    // 两个对话都在侧栏
+    expect(await screen.findByText('线程学习')).toBeInTheDocument();
+    expect(screen.getByText('求导是什么')).toBeInTheDocument();
+
+    // 点第二个 → 读回它的消息
+    fireEvent.click(screen.getByText('求导是什么'));
+    expect(await screen.findByText('求导是什么', { selector: '.msg-body' })).toBeInTheDocument();
+  });
 });

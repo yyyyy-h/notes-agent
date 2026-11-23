@@ -708,3 +708,130 @@ button.ghost {
 .quick-actions .chip {
   background: var(--surface);
 }
+
+/* ---------- 多会话外壳 ---------- */
+
+.shell {
+  display: flex;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.sidebar {
+  width: 232px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.new-chat {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.conv-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.conv-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 9px;
+}
+
+.conv-list li.active {
+  background: var(--accent-weak);
+}
+
+.conv-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 13px;
+}
+
+.conv-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-count {
+  color: var(--muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.conv-delete {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 6px;
+  opacity: 0;
+  font-size: 14px;
+}
+
+.conv-list li:hover .conv-delete {
+  opacity: 1;
+}
+
+.conv-empty {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 8px 10px;
+}
+
+.main-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.main-pane .topbar {
+  padding: 8px 16px 0;
+}
+
+@media (max-width: 720px) {
+  .sidebar {
+    width: 64px;
+    padding: 10px 6px;
+  }
+
+  .conv-title,
+  .conv-count,
+  .conv-empty {
+    display: none;
+  }
+
+  .new-chat {
+    font-size: 0;
+  }
+
+  .new-chat::after {
+    content: '+';
+    font-size: 18px;
+  }
+}

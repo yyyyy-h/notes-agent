@@ -1,0 +1,83 @@
+package com.notesagent.api;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.notesagent.chat.ConversationService;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 多会话接口：对话列表、消息追加与读取。 */
+@RestController
+@RequestMapping("/api/conversations")
+public class ConversationController {
+
+    public record CreateRequest(@Size(max = 40) String title) {
+    }
+
+    public record AppendRequest(
+            @NotBlank String role,
+            @NotBlank @Size(max = 20000) String content,
+            Map<String, Object> meta) {
+    }
+
+    public record RenameRequest(@NotBlank @Size(max = 40) String title) {
+    }
+
+    private final ConversationService conversations;
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    public ConversationController(ConversationService conversations) {
+        this.conversations = conversations;
+    }
+
+    @GetMapping
+    public Map<String, Object> list() {
+        return conversations.list();
+    }
+
+    @PostMapping
+    public Map<String, Object> create(@RequestBody(required = false) CreateRequest request) {
+        return conversations.create(request == null ? null : request.title());
+    }
+
+    @GetMapping("/{id}/messages")
+    public Map<String, Object> messages(@PathVariable UUID id) {
+        return conversations.messages(id);
+    }
+
+    @PostMapping("/{id}/messages")
+    public Map<String, Object> append(@PathVariable UUID id,
+                                      @jakarta.validation.Valid @RequestBody AppendRequest request) {
+        String meta = null;
+        if (request.meta() != null) {
+            try {
+                meta = mapper.writeValueAsString(request.meta());
+            } catch (Exception e) {
+                meta = null;
+            }
+        }
+        return conversations.append(id, request.role(), request.content(), meta);
+    }
+
+    @PatchMapping("/{id}")
+    public Map<String, Object> rename(@PathVariable UUID id,
+                                      @jakarta.validation.Valid @RequestBody RenameRequest request) {
+        return conversations.rename(id, request.title());
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> delete(@PathVariable UUID id) {
+        conversations.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+}

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  appendMessage,
   applyGoal,
+  listMessages,
   confirmMastery,
   enqueueTerm,
   getSession,
@@ -14,6 +16,7 @@ import {
   teachStream,
   type Plan,
   type Session,
+  type StoredMessage,
   type Term,
 } from '../api/client';
 
@@ -43,7 +46,15 @@ const EDGE_LABEL: Record<string, string> = {
  * 流程：说"我想学 X" → Agent 排路径 → 你点头 → 自动建图入队 → 逐个讲解/复述/判定。
  * 聊天是外壳；预算、未定义词、强制停滞仍由 Java 内核独立执行。
  */
-export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
+export default function ChatView({
+  conversationId,
+  onConversationTouched,
+  onOpenTerms,
+}: {
+  conversationId: string | null;
+  onConversationTouched: () => void;
+  onOpenTerms: () => void;
+}) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
   const [session, setSession] = useState<Session | null>(null);
@@ -63,20 +74,88 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
     return seq.current;
   }, []);
 
+  /** 消息落库（失败不阻塞聊天，但要能看见）。 */
+  const persist = useCallback(
+    (role: StoredMessage['role'], content: string, meta?: Record<string, unknown>) => {
+      if (conversationId === null) {
+        return;
+      }
+      void appendMessage(conversationId, role, content, meta)
+        .then(() => onConversationTouched())
+        .catch(() => undefined);
+    },
+    [conversationId, onConversationTouched],
+  );
+
+  /** 从服务端载入历史消息（切换对话时）。 */
+  useEffect(() => {
+    if (conversationId === null) {
+      setMsgs([]);
+      return;
+    }
+    void (async () => {
+      try {
+        const result = await listMessages(conversationId);
+        let n = 0;
+        const restored: Msg[] = [];
+        for (const row of result.items) {
+          n += 1;
+          let meta: Record<string, unknown> | null = null;
+          try {
+            meta = row.meta === null ? null : (JSON.parse(row.meta) as Record<string, unknown>);
+          } catch {
+            meta = null;
+          }
+          if (row.role === 'you') {
+            restored.push({ id: n, kind: 'user', text: row.content });
+          } else if (row.role === 'agent') {
+            restored.push({
+              id: n,
+              kind: 'agent',
+              text: row.content,
+              meta: typeof meta?.meta === 'string' ? meta.meta : undefined,
+            });
+          } else if (row.role === 'system') {
+            restored.push({
+              id: n,
+              kind: 'system',
+              text: row.content,
+              tone: meta?.tone === 'ok' || meta?.tone === 'warn' ? meta.tone : undefined,
+            });
+          } else if (row.role === 'plan' && meta !== null) {
+            restored.push({
+              id: n,
+              kind: 'plan',
+              goal: String(meta.goal ?? ''),
+              plan: meta.plan as Plan,
+              state: 'done',
+            });
+          }
+        }
+        seq.current = n;
+        setMsgs(restored);
+      } catch {
+        setMsgs([]);
+      }
+    })();
+  }, [conversationId]);
+
   const say = useCallback(
     (kind: 'agent' | 'user' | 'system', text: string, tone?: 'ok' | 'warn') => {
       const id = nextId();
       setMsgs((prev) => [...prev, { id, kind, text, tone } as Msg]);
+      persist(kind === 'user' ? 'you' : kind, text, tone === undefined ? undefined : { tone });
     },
-    [nextId],
+    [nextId, persist],
   );
 
   const sayPlan = useCallback(
     (goal: string, plan: Plan) => {
       const id = nextId();
       setMsgs((prev) => [...prev, { id, kind: 'plan', goal, plan, state: 'pending' }]);
+      persist('plan', `路径：${goal}`, { goal, plan, state: 'pending' });
     },
-    [nextId],
+    [nextId, persist],
   );
 
   const patch = useCallback((id: number, update: (m: Msg) => Msg) => {
@@ -132,6 +211,7 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
           // 没有流式增量（模型没按约定先给 explanation）：直接出终版
           const id = nextId();
           setMsgs((prev) => [...prev, { id, kind: 'agent', text: result.explanation, meta } as Msg]);
+          persist('agent', result.explanation, meta === undefined ? undefined : { meta });
           return;
         }
         const id = draftId;
@@ -140,6 +220,7 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
             ? { ...m, text: result.explanation, streaming: false, meta }
             : m,
         );
+        persist('agent', result.explanation, meta === undefined ? undefined : { meta });
       },
       onError: (code, message) => {
         settled = true;

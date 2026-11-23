@@ -274,3 +274,49 @@ export const applyGoal = (goal: string, plan: Plan) =>
     method: 'POST',
     body: JSON.stringify({ goal, plan }),
   });
+
+
+// ---------- 多会话 ----------
+
+export type Conversation = {
+  id: string;
+  title: string;
+  updatedAt: string;
+  messageCount: number;
+};
+
+export type StoredMessage = {
+  id: string;
+  role: 'you' | 'agent' | 'system' | 'plan';
+  content: string;
+  meta: string | null;
+  createdAt: string;
+};
+
+export const listConversations = () =>
+  api<{ items: Conversation[]; total: number }>('/api/conversations');
+
+export const createConversation = (title?: string) =>
+  api<{ id: string; title: string }>('/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify(title === undefined ? {} : { title }),
+  });
+
+export const listMessages = (conversationId: string) =>
+  api<{ items: StoredMessage[]; total: number }>(
+    `/api/conversations/${conversationId}/messages`,
+  );
+
+export const appendMessage = (
+  conversationId: string,
+  role: StoredMessage['role'],
+  content: string,
+  meta?: Record<string, unknown>,
+) =>
+  api<{ id: string }>(`/api/conversations/${conversationId}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ role, content, meta }),
+  });
+
+export const deleteConversation = (conversationId: string) =>
+  api<void>(`/api/conversations/${conversationId}`, { method: 'DELETE' });
