@@ -1,0 +1,15 @@
+package com.notesagent.notes;
+
+import java.time.Instant;
+import java.util.UUID;
+
+/** 一条笔记。 */
+public record Note(
+        UUID id,
+        UUID ownerId,
+        String title,
+        String body,
+        Instant createdAt,
+        Instant updatedAt,
+        Instant deletedAt) {
+}

@@ -1,0 +1,85 @@
+package com.notesagent.notes;
+
+import com.notesagent.tenant.TenantAwareJdbc;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/**
+ * 笔记仓储。
+ *
+ * <p>两条纪律，缺一不可：
+ * <ol>
+ *   <li>**每条 SQL 都显式带 owner_id 条件**（第一层：应用层过滤）；</li>
+ *   <li>**一律通过 {@link TenantAwareJdbc} 执行**，让事务内有 `app.uid`，
+ *       RLS 策略才能生效（第二层：数据库兜底）。</li>
+ * </ol>
+ *
+ * <p>为什么两层都要：漏写 where 是常见人为错误，RLS 能兜住；
+ * 但 RLS 需要每个事务都正确设置 GUC，应用层条件能让"忘了设置"也不至于泄露。
+ */
+@Repository
+public class NoteRepository {
+
+    private final TenantAwareJdbc tenantJdbc;
+
+    public NoteRepository(TenantAwareJdbc tenantJdbc) {
+        this.tenantJdbc = tenantJdbc;
+    }
+
+    public void insert(UUID id, UUID ownerId, String title, String body) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "insert into app.notes (id, owner_id, title, body) values (?, ?, ?, ?)",
+                id, ownerId, title, body));
+    }
+
+    public Optional<Note> findById(UUID ownerId, UUID noteId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> {
+            List<Note> rows = jdbc.query(
+                    "select id, owner_id, title, body, created_at, updated_at, deleted_at "
+                            + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
+                    NoteRepository::mapRow, noteId, ownerId);
+            return rows.stream().findFirst();
+        });
+    }
+
+    public List<Note> list(UUID ownerId, int limit) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                "select id, owner_id, title, body, created_at, updated_at, deleted_at "
+                        + "from app.notes where owner_id = ? and deleted_at is null "
+                        + "order by updated_at desc limit ?",
+                NoteRepository::mapRow, ownerId, limit));
+    }
+
+    /** @return 受影响行数；0 表示不存在或不属于该用户 */
+    public int update(UUID ownerId, UUID noteId, String title, String body) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "update app.notes set title = ?, body = ?, updated_at = now() "
+                        + "where id = ? and owner_id = ? and deleted_at is null",
+                title, body, noteId, ownerId));
+    }
+
+    /** 软删除。@return 受影响行数 */
+    public int softDelete(UUID ownerId, UUID noteId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "update app.notes set deleted_at = now(), updated_at = now() "
+                        + "where id = ? and owner_id = ? and deleted_at is null",
+                noteId, ownerId));
+    }
+
+    private static Note mapRow(ResultSet rs, int rowNum) throws SQLException {
+        return new Note(
+                rs.getObject("id", UUID.class),
+                rs.getObject("owner_id", UUID.class),
+                rs.getString("title"),
+                rs.getString("body"),
+                rs.getTimestamp("created_at").toInstant(),
+                rs.getTimestamp("updated_at").toInstant(),
+                rs.getTimestamp("deleted_at") == null ? null : rs.getTimestamp("deleted_at").toInstant());
+    }
+}

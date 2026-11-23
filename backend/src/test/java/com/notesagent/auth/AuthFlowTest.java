@@ -32,9 +32,7 @@ class AuthFlowTest {
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", PostgresTestContainer.INSTANCE::getJdbcUrl);
-        registry.add("spring.datasource.username", PostgresTestContainer.INSTANCE::getUsername);
-        registry.add("spring.datasource.password", PostgresTestContainer.INSTANCE::getPassword);
+        PostgresTestContainer.registerProperties(registry);
     }
 
     private static final String PASSWORD = "correct-horse-1";

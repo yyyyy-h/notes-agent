@@ -1,0 +1,82 @@
+package com.notesagent.api;
+
+import com.notesagent.notes.Note;
+import com.notesagent.notes.NoteService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 笔记接口。全部要求已登录（TenantContext.require 在服务层）。 */
+@RestController
+@RequestMapping("/api/notes")
+public class NoteController {
+
+    public record CreateNoteRequest(
+            @NotBlank @Size(max = 200) String title,
+            @Size(max = 100000) String body) {
+    }
+
+    public record UpdateNoteRequest(
+            @Size(min = 1, max = 200) String title,
+            @Size(max = 100000) String body) {
+    }
+
+    private final NoteService notes;
+
+    public NoteController(NoteService notes) {
+        this.notes = notes;
+    }
+
+    @PostMapping
+    public Map<String, Object> create(@Valid @RequestBody CreateNoteRequest request) {
+        return toJson(notes.create(request.title(), request.body()));
+    }
+
+    @GetMapping
+    public Map<String, Object> list() {
+        List<Map<String, Object>> items = notes.list().stream().map(NoteController::toJson).toList();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("items", items);
+        body.put("total", items.size());
+        return body;
+    }
+
+    @GetMapping("/{id}")
+    public Map<String, Object> get(@PathVariable UUID id) {
+        return toJson(notes.get(id));
+    }
+
+    @PatchMapping("/{id}")
+    public Map<String, Object> update(@PathVariable UUID id,
+                                      @Valid @RequestBody UpdateNoteRequest request) {
+        return toJson(notes.update(id, request.title(), request.body()));
+    }
+
+    @DeleteMapping("/{id}")
+    public Map<String, Object> delete(@PathVariable UUID id) {
+        notes.delete(id);
+        return Map.of("ok", true);
+    }
+
+    private static Map<String, Object> toJson(Note note) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", note.id().toString());
+        m.put("title", note.title());
+        m.put("body", note.body());
+        m.put("createdAt", note.createdAt().toString());
+        m.put("updatedAt", note.updatedAt().toString());
+        return m;
+    }
+}

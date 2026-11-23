@@ -11,6 +11,9 @@
 --
 -- ⚠️ 下面的密码是**本地开发占位值**，仅用于 docker-compose / Testcontainers。
 --    生产环境必须另行 provision，并用密钥管理注入真实口令。绝不可直接使用。
+--
+-- ⚠️ 关键前提：应用**必须**以 app_business 连库。若以超级用户（如 notes）连接，
+--    RLS 会被完全绕过——那正是"看起来有隔离、其实没有"的经典事故。
 
 DO $$
 BEGIN
@@ -28,5 +31,13 @@ BEGIN
         EXECUTE 'CREATE ROLE app_ops LOGIN PASSWORD ''dev-only-ops'' NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS';
         RAISE NOTICE 'bootstrap: created app_ops';
     END IF;
+
+    -- app_migrator 需要：建 schema（V1）+ 在 public 放 Flyway 历史表
+    EXECUTE format('GRANT CREATE ON DATABASE %I TO app_migrator', current_database());
+    EXECUTE 'GRANT CREATE, USAGE ON SCHEMA public TO app_migrator';
+
+    -- app_business 需要能连上并使用 public（Flyway 历史表它不读，但 PG 会做名称解析）
+    EXECUTE 'GRANT USAGE ON SCHEMA public TO app_business';
+    RAISE NOTICE 'bootstrap: grants applied';
 END
 $$;

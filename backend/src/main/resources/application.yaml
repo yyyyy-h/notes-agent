@@ -6,14 +6,14 @@ spring:
     name: notes-agent
 
   # 数据库连接：全部可被环境变量覆盖，不写死任何地址与口令
+  # 关键：运行期用 app_business（非超级用户，受 RLS 约束）；Flyway 用 app_migrator（只做 DDL）
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/notes}
-    username: ${DB_USER:notes}
-    password: ${DB_PASSWORD:notes-dev-only}
+    username: ${DB_USER:app_business}
+    password: ${DB_PASSWORD:dev-only-business}
     hikari:
       maximum-pool-size: 8
       connection-timeout: 5000
-      # 后续切片：租户上下文用「事务级 SET LOCAL app.uid」注入，禁用会话级 SET（D5/M22）
 
   flyway:
     enabled: true
@@ -22,6 +22,9 @@ spring:
     table: flyway_schema_history
     baseline-on-migrate: false
     validate-on-migrate: true
+    # 迁移用独立角色：业务角色没有 DDL 权限
+    user: ${DB_MIGRATION_USER:app_migrator}
+    password: ${DB_MIGRATION_PASSWORD:dev-only-migrator}
 
 management:
   endpoints:

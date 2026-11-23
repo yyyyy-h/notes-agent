@@ -51,6 +51,14 @@ public class GlobalExceptionHandler {
                 .body(body("INTERNAL_ERROR", "服务器内部错误", request));
     }
 
+    /** 请求体不是合法 JSON / 编码不对 → 400。不能落到 Exception 兜底成 500。 */
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleUnreadableBody(
+            org.springframework.http.converter.HttpMessageNotReadableException e,
+            HttpServletRequest request) {
+        return ResponseEntity.badRequest().body(body("INVALID_JSON", "请求体不是合法的 JSON（注意 UTF-8 编码）", request));
+    }
+
     /** 路径不存在 → 404。必须显式处理，否则会被下面的 Exception 兜底成 500。 */
     @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNoResource(

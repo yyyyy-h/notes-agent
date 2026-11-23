@@ -6,9 +6,12 @@ import org.testcontainers.utility.DockerImageName;
 /**
  * 全测试共享的 PostgreSQL 容器（单例）。
  *
- * <p>为什么用单例而不用 {@code @Container}：
- * 多个测试类各自起一个容器会让一次 {@code mvn verify} 多花十几秒；
- * 这里让整个 JVM 复用一个容器，生命周期由 Testcontainers 的 Ryuk 在退出时回收。
+ * <p>容器初始化时会执行 {@code db/bootstrap/01-create-roles.sql}，创建三个角色。
+ *
+ * <p>**关键**：应用连库用的是 {@code app_business}（非超级用户），
+ * Flyway 用 {@code app_migrator}。如果测试也拿超级用户连库，RLS 会被完全绕过，
+ * 那样"隔离测试"就变成了自欺——这正是 {@link #registerProperties} 存在的原因，
+ * 让所有测试统一走真实角色。
  */
 public final class PostgresTestContainer {
 
@@ -24,5 +27,15 @@ public final class PostgresTestContainer {
     }
 
     private PostgresTestContainer() {
+    }
+
+    /** 把"业务角色连库 + 迁移角色跑 Flyway"的配置统一注册给 Spring 测试上下文。 */
+    public static void registerProperties(
+            org.springframework.test.context.DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", INSTANCE::getJdbcUrl);
+        registry.add("spring.datasource.username", () -> "app_business");
+        registry.add("spring.datasource.password", () -> "dev-only-business");
+        registry.add("spring.flyway.user", () -> "app_migrator");
+        registry.add("spring.flyway.password", () -> "dev-only-migrator");
     }
 }
