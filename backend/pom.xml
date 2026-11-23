@@ -60,6 +60,20 @@
       <scope>runtime</scope>
     </dependency>
 
+    <!-- Harness：模型输出的 JSON Schema 强校验（M4.4 / N31）
+         用途：校验 proposer/judge 的结构化输出，拒绝"半残 JSON"
+         替代：手写字段校验（易漏）、Everit（已停止维护）
+         维护：活跃（networknt）
+         许可证：Apache-2.0
+         安全：纯解析库，不发起网络请求；只校验结构，不承载业务规则
+         版本说明：锁 1.5.9 —— 2.x 把 JsonSchemaFactory/JsonSchema/ValidationMessage 全改名，
+                   升级需要一次独立的适配提案，不在本切片里顺带做 -->
+    <dependency>
+      <groupId>com.networknt</groupId>
+      <artifactId>json-schema-validator</artifactId>
+      <version>1.5.9</version>
+    </dependency>
+
     <!-- 测试 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -74,6 +88,19 @@
     <dependency>
       <groupId>org.testcontainers</groupId>
       <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <!-- 架构约束测试（M11）：把"模型层不得直连数据库"变成会红的测试
+         用途：静态分析字节码依赖关系
+         替代：人工 review（不可靠、不可重复）
+         维护：活跃（TNG Technology Consulting）
+         许可证：Apache-2.0
+         安全：仅测试期使用，不进入运行时产物 -->
+    <dependency>
+      <groupId>com.tngtech.archunit</groupId>
+      <artifactId>archunit-junit5</artifactId>
+      <version>1.5.1</version>
       <scope>test</scope>
     </dependency>
   </dependencies>

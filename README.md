@@ -50,7 +50,7 @@
 |---|---|
 | 0 需求澄清与范围冻结 | ✅ 已冻结 v1.1 |
 | 1 架构提案 | 🟢 1A/1B 已批准；1C/1D/1E 已按推荐批准；仅剩 C1/C2（是否启动阶段 2、是否装 JDK 21） |
-| 2 工程脚手架 | 🟡 进行中：空壳可构建可启动 ✅；PostgreSQL + Flyway + 三角色 + Testcontainers 集成测试 ✅；待做：CI、Harness 空实现骨架 |
+| 2 工程脚手架 | 🟡 进行中：空壳可构建可启动 ✅；PG + Flyway + 三角色 + Testcontainers ✅；Harness 六块骨架 + ArchUnit + GitHub Actions CI ✅；待做：前端骨架 |
 | 3 核心领域实现 | ⏸ 未开始（11 个切片，切片 0 = 认证与租户隔离） |
 | 4 上线准备 | ⏸ 未开始 |
 
