@@ -55,18 +55,32 @@ public class StudyController {
     private final SessionService sessions;
     private final SessionRepository sessionRepository;
     private final ExplanationService explanations;
+    private final com.notesagent.study.teach.TeachService teachService;
 
     public StudyController(TermStateMachine machine, SessionService sessions,
-                           SessionRepository sessionRepository, ExplanationService explanations) {
+                           SessionRepository sessionRepository, ExplanationService explanations,
+                           com.notesagent.study.teach.TeachService teachService) {
         this.machine = machine;
         this.sessions = sessions;
         this.sessionRepository = sessionRepository;
         this.explanations = explanations;
+        this.teachService = teachService;
+    }
+
+    /**
+     * **让 Agent 讲解**：模型生成 → 内核校验（预算/未定义词）→ 不合格带原因重试。
+     * 这是学习者视角讲解的唯一入口。
+     */
+    @PostMapping("/{id}/teach")
+    public Map<String, Object> teach(@PathVariable UUID id) {
+        return teachService.teach(id);
     }
 
     /**
      * 提交讲解。**必须带文本**：预算与未定义词校验都依赖它。
      * 同一目标术语的多次提交会累计到同一个教学段（重试不重置预算）。
+     *
+     * <p>注：这是内核侧入口（Agent 生成后提交用）。学习者请用 `POST /{id}/teach`。
      */
     @PostMapping("/{id}/explain")
     public Map<String, Object> explain(@PathVariable UUID id,

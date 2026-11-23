@@ -124,6 +124,16 @@ export const explain = (
     body: JSON.stringify({ text, newTerms }),
   });
 
+/** 让 Agent 讲解：模型生成 → 内核校验 → 不合格会带原因重试。 */
+export const teach = (termId: string) =>
+  api<{
+    status: string;
+    explanation: string;
+    newTerms: string[];
+    newTermCount: number;
+    agentAttempts: number;
+  }>(`/api/terms/${termId}/teach`, { method: 'POST' });
+
 export const restate = (termId: string, text: string, idempotencyKey: string) =>
   api<StudyResult>(`/api/terms/${termId}/restatement`, {
     method: 'POST',
