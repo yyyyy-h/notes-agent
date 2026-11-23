@@ -95,44 +95,66 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
 
   const status = session?.currentTermStatus ?? term?.status ?? 'idle';
 
-  /** 流式讲解：草稿流完、内核校验通过才转正。 */
+  /**
+   * 流式讲解：草稿流完、内核校验通过才转正。
+   *
+   * <p>草稿气泡**延迟到第一个增量才创建**：否则会先闪一个空气泡，
+   * 再叠上全局"思考中"指示器，看起来像两个对话框。
+   */
   async function doTeach(termId: string) {
-    const draftId = nextId();
-    setMsgs((prev) => [...prev, { id: draftId, kind: 'agent', text: '', streaming: true } as Msg]);
-
+    let draftId: number | null = null;
     let acc = '';
     let settled = false;
+
+    const ensureDraft = (): number => {
+      if (draftId === null) {
+        draftId = nextId();
+        const id = draftId;
+        setMsgs((prev) => [...prev, { id, kind: 'agent', text: '', streaming: true } as Msg]);
+      }
+      return draftId;
+    };
 
     await teachStream(termId, {
       onDelta: (delta) => {
         acc += delta;
-        patch(draftId, (m) => (m.kind === 'agent' ? { ...m, text: acc } : m));
+        const id = ensureDraft();
+        patch(id, (m) => (m.kind === 'agent' ? { ...m, text: acc } : m));
       },
       onDone: (result) => {
         settled = true;
-        patch(draftId, (m) =>
+        const meta =
+          result.newTerms.length > 0
+            ? `本段引入新术语：${result.newTerms.join('、')}（已入队）`
+            : undefined;
+        if (draftId === null) {
+          // 没有流式增量（模型没按约定先给 explanation）：直接出终版
+          const id = nextId();
+          setMsgs((prev) => [...prev, { id, kind: 'agent', text: result.explanation, meta } as Msg]);
+          return;
+        }
+        const id = draftId;
+        patch(id, (m) =>
           m.kind === 'agent'
-            ? {
-                ...m,
-                text: result.explanation,
-                streaming: false,
-                meta:
-                  result.newTerms.length > 0
-                    ? `本段引入新术语：${result.newTerms.join('、')}（已入队）`
-                    : undefined,
-              }
+            ? { ...m, text: result.explanation, streaming: false, meta }
             : m,
         );
       },
       onError: (code, message) => {
         settled = true;
-        setMsgs((prev) => prev.filter((m) => m.id !== draftId));
+        if (draftId !== null) {
+          const id = draftId;
+          setMsgs((prev) => prev.filter((m) => m.id !== id));
+        }
         say('system', `Agent 讲解被内核拦下了（${code}）：${message}`, 'warn');
       },
     });
 
     if (!settled) {
-      setMsgs((prev) => prev.filter((m) => m.id !== draftId));
+      if (draftId !== null) {
+        const id = draftId;
+        setMsgs((prev) => prev.filter((m) => m.id !== id));
+      }
       say('system', '讲解流意外中断，请重试。', 'warn');
     }
   }
@@ -382,7 +404,7 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
             </div>
           );
         })}
-        {busy && (
+        {busy && !msgs.some((m) => m.kind === 'agent' && m.streaming === true) && (
           <div className="msg msg-agent">
             <div className="avatar">A</div>
             <div className="msg-body typing">
