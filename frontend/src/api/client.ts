@@ -146,6 +146,85 @@ export const teach = (termId: string) =>
     agentAttempts: number;
   }>(`/api/terms/${termId}/teach`, { method: 'POST' });
 
+export type TeachStreamHandlers = {
+  onDelta: (text: string) => void;
+  onDone: (result: {
+    status: string;
+    explanation: string;
+    newTerms: string[];
+    newTermCount: number;
+  }) => void;
+  onError: (code: string, message: string) => void;
+};
+
+/**
+ * 流式讲解（SSE）。
+ *
+ * 服务端事件：delta（增量文本）/ done（校验通过，草稿转正）/ error（被内核拒绝，草稿作废）。
+ * 不用 EventSource：它无法带 Authorization 头。
+ */
+export async function teachStream(termId: string, handlers: TeachStreamHandlers): Promise<void> {
+  const token = getToken();
+  const response = await fetch(`/api/terms/${termId}/teach/stream`, {
+    headers: token !== null ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (!response.ok || response.body === null) {
+    throw new ApiRequestError(response.status, 'STREAM_FAILED', `HTTP ${response.status}`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+
+    let boundary = buffer.indexOf('\n\n');
+    while (boundary >= 0) {
+      handleBlock(buffer.slice(0, boundary), handlers);
+      buffer = buffer.slice(boundary + 2);
+      boundary = buffer.indexOf('\n\n');
+    }
+  }
+}
+
+function handleBlock(block: string, handlers: TeachStreamHandlers): void {
+  let event = 'message';
+  const dataLines: string[] = [];
+  for (const line of block.split('\n')) {
+    if (line.startsWith('event:')) {
+      event = line.slice(6).trim();
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trim());
+    }
+  }
+  if (dataLines.length === 0) {
+    return;
+  }
+  try {
+    const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    if (event === 'delta') {
+      handlers.onDelta(String(payload.text ?? ''));
+    } else if (event === 'done') {
+      handlers.onDone({
+        status: String(payload.status ?? 'explained'),
+        explanation: String(payload.explanation ?? ''),
+        newTerms: (payload.newTerms as string[] | undefined) ?? [],
+        newTermCount: Number(payload.newTermCount ?? 0),
+      });
+    } else if (event === 'error') {
+      handlers.onError(String(payload.code ?? 'AGENT_ERROR'), String(payload.message ?? '未知错误'));
+    }
+  } catch {
+    // 单个事件解析失败不影响后续
+  }
+}
+
 export const restate = (termId: string, text: string, idempotencyKey: string) =>
   api<StudyResult>(`/api/terms/${termId}/restatement`, {
     method: 'POST',

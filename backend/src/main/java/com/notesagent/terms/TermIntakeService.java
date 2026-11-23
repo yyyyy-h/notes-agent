@@ -44,12 +44,12 @@ public class TermIntakeService {
                 throw new ApiException(409, "TERM_ALREADY_KNOWN",
                         "该名称已是已知术语（" + existingKeyOwner.get() + "），应作为锚点使用，不能当新术语引入");
             }
-            queue.enqueue(existingId);
+            queue.enqueueIfAbsent(existingId);
             return existingId;
         }
 
         Term created = create(displayName, key, definition);
-        queue.enqueue(created.id());
+        queue.enqueueIfAbsent(created.id());
         return created.id();
     }
 

@@ -4,6 +4,14 @@ import App from './App';
 
 type Handler = [method: string, urlFragment: string, body: unknown, status?: number];
 
+/** 流式讲解的 SSE 响应（增量 → 完成）。 */
+const SSE_TEACH: string =
+  'sse:event:delta\ndata:{"text":"幂等指同一请求"}\n\n'
+  + 'event:delta\ndata:{"text":"重复执行对状态影响相同。"}\n\n'
+  + 'event:done\ndata:{"status":"explained",'
+  + '"explanation":"幂等指同一请求重复执行对状态影响相同。",'
+  + '"newTerms":["进程"],"newTermCount":1}\n\n';
+
 /** 简易路由式假 fetch：按「方法 + URL 片段」匹配，**最长片段优先**。 */
 function mockFetch(handlers: Handler[]) {
   const ordered = [...handlers].sort((a, b) => b[1].length - a[1].length);
@@ -12,6 +20,13 @@ function mockFetch(handlers: Handler[]) {
     const method = (init?.method ?? 'GET').toUpperCase();
     for (const [m, fragment, body, status = 200] of ordered) {
       if (m === method && url.includes(fragment)) {
+        // 以 sse: 开头表示"这是 SSE 原始响应"
+        if (typeof body === 'string' && body.startsWith('sse:')) {
+          return new Response(body.slice(4), {
+            status,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
         return new Response(JSON.stringify(body), {
           status,
           headers: { 'Content-Type': 'application/json' },
@@ -95,13 +110,7 @@ describe('App（聊天式）', () => {
       ['POST', '/api/terms', term],
       ['POST', '/api/queue', { termId: 't1', position: 1 }],
       ['POST', '/api/sessions', session],
-      ['POST', '/api/terms/t1/teach', {
-        status: 'explained',
-        explanation: '幂等指同一请求重复执行对状态影响相同。',
-        newTerms: ['进程'],
-        newTermCount: 1,
-        agentAttempts: 1,
-      }],
+      ['GET', '/api/terms/t1/teach/stream', SSE_TEACH],
       ['GET', '/api/sessions/s1', session],
       ['GET', '/api/terms/t1', { ...term, status: 'explained' }],
     ]);
@@ -113,7 +122,7 @@ describe('App（聊天式）', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
 
     expect(
-      await screen.findByText('幂等指同一请求重复执行对状态影响相同。'),
+      await screen.findByText('幂等指同一请求重复执行对状态影响相同。', {}, { timeout: 4000 }),
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByText(/本段引入新术语：进程/)).toBeInTheDocument(),

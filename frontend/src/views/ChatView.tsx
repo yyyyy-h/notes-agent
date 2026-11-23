@@ -10,7 +10,7 @@ import {
   restate,
   retryBlocked,
   startSession,
-  teach,
+  teachStream,
   type Session,
   type Term,
 } from '../api/client';
@@ -23,6 +23,7 @@ type Msg = {
   text: string;
   meta?: string;
   tone?: 'ok' | 'warn';
+  streaming?: boolean;
 };
 
 const RECITATION_KEY = 'notes-agent.lastRecitation';
@@ -48,8 +49,11 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const say = useCallback((role: Role, text: string, meta?: string, tone?: 'ok' | 'warn') => {
-    seq.current += 1;
-    setMsgs((prev) => [...prev, { id: seq.current, role, text, meta, tone }]);
+    // id 必须在**进更新函数之前**算好：React 会批量执行更新函数，
+    // 若在函数体里自增，两次更新会拿到同一个 id，导致 key 冲突与误改旧消息。
+    const id = seq.current + 1;
+    seq.current = id;
+    setMsgs((prev) => [...prev, { id, role, text, meta, tone }]);
   }, []);
 
   useEffect(() => {
@@ -66,14 +70,53 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
 
   const status = session?.currentTermStatus ?? term?.status ?? 'idle';
 
+  /**
+   * 让 Agent 讲解（流式）。
+   *
+   * 流给用户看的是**草稿**：校验通过才转正（去掉 streaming 标记），
+   * 被内核拒绝则整条草稿丢弃并说明原因——不能让用户以为非法讲解已经成立。
+   */
   async function doTeach(termId: string) {
-    const result = await teach(termId);
-    say('agent', result.explanation,
-      result.newTerms.length > 0
-        ? `本段引入新术语：${result.newTerms.join('、')}（已入队）`
-        : undefined);
-    if (result.agentAttempts > 1) {
-      say('system', `（Agent 第 ${result.agentAttempts} 次才产出合规讲解，前一次被内核拦下）`);
+    const draftId = seq.current + 1;
+    seq.current = draftId;
+    setMsgs((prev) => [...prev, { id: draftId, role: 'agent', text: '', streaming: true }]);
+
+    let acc = '';
+    let settled = false;
+
+    await teachStream(termId, {
+      onDelta: (delta) => {
+        acc += delta;
+        setMsgs((prev) => prev.map((m) => (m.id === draftId ? { ...m, text: acc } : m)));
+      },
+      onDone: (result) => {
+        settled = true;
+        setMsgs((prev) =>
+          prev.map((m) =>
+            m.id === draftId
+              ? {
+                  ...m,
+                  text: result.explanation,
+                  streaming: false,
+                  meta:
+                    result.newTerms.length > 0
+                      ? `本段引入新术语：${result.newTerms.join('、')}（已入队）`
+                      : undefined,
+                }
+              : m,
+          ),
+        );
+      },
+      onError: (code, message) => {
+        settled = true;
+        setMsgs((prev) => prev.filter((m) => m.id !== draftId));
+        say('system', `Agent 讲解被内核拦下了（${code}）：${message}`, undefined, 'warn');
+      },
+    });
+
+    if (!settled) {
+      setMsgs((prev) => prev.filter((m) => m.id !== draftId));
+      say('system', '讲解流意外中断，请重试。', undefined, 'warn');
     }
   }
 
@@ -241,6 +284,7 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
             )}
             <div className={`msg-body ${m.tone !== undefined ? `tone-${m.tone}` : ''}`}>
               {m.role === 'system' ? <div className="msg-system">{m.text}</div> : m.text}
+              {m.streaming === true && <span className="caret" />}
               {m.meta !== undefined && <div className="msg-meta">{m.meta}</div>}
             </div>
           </div>

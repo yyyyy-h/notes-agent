@@ -2,10 +2,17 @@ package com.notesagent.agent.llm;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -17,8 +24,8 @@ import org.springframework.web.client.RestClient;
 /**
  * DeepSeek 实现（走通用 HTTP，不引厂商 SDK）。
  *
- * <p>只负责"把两段文本发出去、把回答文本取回来"。
- * 契约校验、修复循环、fail-closed 决策全在上层——这里不能也不该决定"判定是否通过"。
+ * <p>只负责"把两段文本发出去、把回答取回来"，支持一次性与流式两种模式。
+ * 契约校验、修复循环、fail-closed 决策全在上层——这里不能也不该决定"讲解是否合规"。
  */
 @Component
 @ConditionalOnProperty(name = "llm.enabled", havingValue = "true")
@@ -29,6 +36,7 @@ public class DeepSeekClient implements LlmClient {
     private final LlmProperties props;
     private final ObjectMapper mapper = new ObjectMapper();
     private final RestClient restClient;
+    private final HttpClient httpClient;
 
     public DeepSeekClient(LlmProperties props) {
         this.props = props;
@@ -38,6 +46,9 @@ public class DeepSeekClient implements LlmClient {
         this.restClient = RestClient.builder()
                 .baseUrl(props.getBaseUrl())
                 .requestFactory(factory)
+                .build();
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
                 .build();
     }
 
@@ -77,9 +88,64 @@ public class DeepSeekClient implements LlmClient {
         } catch (LlmUnavailableException e) {
             throw e;
         } catch (Exception e) {
-            // 任何异常都视为不可用 → 上层 fail-closed。绝不在这里"猜一个结果"
             log.warn("LLM 调用失败: {}", e.getMessage());
             throw new LlmUnavailableException("LLM 调用失败: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public void streamComplete(String systemPrompt, String userPrompt, Consumer<String> onDelta) {
+        if (props.getApiKey() == null || props.getApiKey().isBlank()) {
+            throw new LlmUnavailableException("LLM_API_KEY 未配置");
+        }
+        try {
+            String payload = mapper.writeValueAsString(Map.of(
+                    "model", props.getModel(),
+                    "messages", List.of(
+                            Map.of("role", "system", "content", systemPrompt),
+                            Map.of("role", "user", "content", userPrompt)),
+                    "temperature", 0,
+                    "stream", true));
+
+            HttpRequest request = HttpRequest
+                    .newBuilder(URI.create(props.getBaseUrl() + "/chat/completions"))
+                    .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                    .header("Authorization", "Bearer " + props.getApiKey())
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<Stream<String>> response =
+                    httpClient.send(request, HttpResponse.BodyHandlers.ofLines());
+
+            if (response.statusCode() != 200) {
+                throw new LlmUnavailableException("LLM 流式调用失败: HTTP " + response.statusCode());
+            }
+
+            response.body().forEach(line -> {
+                if (!line.startsWith("data:")) {
+                    return;
+                }
+                String data = line.substring(5).trim();
+                if (data.isEmpty() || "[DONE]".equals(data)) {
+                    return;
+                }
+                try {
+                    String delta = mapper.readTree(data)
+                            .path("choices").path(0).path("delta").path("content").asText("");
+                    if (!delta.isEmpty()) {
+                        onDelta.accept(delta);
+                    }
+                } catch (Exception ignored) {
+                    // 单条 chunk 解析失败不影响整体
+                }
+            });
+        } catch (LlmUnavailableException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("LLM 流式调用异常: {}", e.getMessage());
+            throw new LlmUnavailableException("LLM 流式调用异常: " + e.getMessage(), e);
         }
     }
 }

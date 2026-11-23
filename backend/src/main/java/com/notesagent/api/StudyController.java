@@ -68,6 +68,18 @@ public class StudyController {
     }
 
     /**
+     * 流式讲解（SSE）：边生成边推，校验通过才算数。
+     * 前端只需用 fetch + ReadableStream 读事件，不需要 EventSource（我们要带 Bearer）。
+     */
+    @org.springframework.web.bind.annotation.GetMapping(
+            value = "/{id}/teach/stream",
+            produces = org.springframework.http.MediaType.TEXT_EVENT_STREAM_VALUE)
+    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter teachStream(
+            @PathVariable UUID id) {
+        return teachService.streamTeach(id);
+    }
+
+    /**
      * **让 Agent 讲解**：模型生成 → 内核校验（预算/未定义词）→ 不合格带原因重试。
      * 这是学习者视角讲解的唯一入口。
      */

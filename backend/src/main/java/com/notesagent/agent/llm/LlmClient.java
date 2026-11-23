@@ -19,4 +19,15 @@ public interface LlmClient {
      * @throws LlmUnavailableException 网络/鉴权/限流等任何不可用情况
      */
     Completion complete(String systemPrompt, String userPrompt);
+
+    /**
+     * 流式调用：每收到一段增量就回调一次。
+     *
+     * <p>默认实现退化为"一次性返回"——假模型/其它实现不必都支持流式，
+     * 这样上层逻辑无需关心 provider 是否支持。
+     */
+    default void streamComplete(String systemPrompt, String userPrompt,
+                                java.util.function.Consumer<String> onDelta) {
+        onDelta.accept(complete(systemPrompt, userPrompt).text());
+    }
 }

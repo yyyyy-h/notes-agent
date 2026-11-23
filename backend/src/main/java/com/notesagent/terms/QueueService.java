@@ -30,6 +30,23 @@ public class QueueService {
         this.states = states;
     }
 
+    /**
+     * 幂等入队：已在队列里就当成功。
+     *
+     * <p>用途：讲解里声明的新术语可能是"库里已有、且已在队列"的词。
+     * 那种情况下重复入队不该让整次讲解失败——它本来就满足"先入队"。
+     */
+    public void enqueueIfAbsent(UUID termId) {
+        UUID ownerId = TenantContext.require();
+        Long open = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
+                "select count(*) from app.term_queue where owner_id = ? and term_id = ? and popped_at is null",
+                Long.class, ownerId, termId));
+        if (open != null && open > 0) {
+            return;
+        }
+        enqueue(termId);
+    }
+
     public Map<String, Object> enqueue(UUID termId) {
         UUID ownerId = TenantContext.require();
         terms.findById(ownerId, termId)
