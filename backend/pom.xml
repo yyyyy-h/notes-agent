@@ -74,7 +74,26 @@
       <version>1.5.9</version>
     </dependency>
 
-    <!-- 测试 -->
+    <!-- 认证：只引 crypto 模块做 Argon2id 哈希，不引完整 Security 过滤器链
+         用途：Argon2id 口令哈希
+         替代：BCrypt（Spring 自带，无需 BC）；Pbkdf2（无 BC）
+         维护：活跃（Spring Security 6.4.x，由 Boot BOM 管理）
+         许可证：Apache-2.0
+         安全：只做哈希；认证逻辑是自研的会话表，不依赖 Security 的默认行为
+         说明：完整的 Spring Security 过滤器链推迟到切片 1（有受保护界面时）再引入 -->
+    <dependency>
+      <groupId>org.springframework.security</groupId>
+      <artifactId>spring-security-crypto</artifactId>
+    </dependency>
+    <!-- Argon2 的密码学实现来自 BouncyCastle，Spring 的 Argon2PasswordEncoder 运行时依赖它
+         许可证：Bouncy Castle Licence（MIT 风格）
+         安全：成熟密码学库；只用到 Argon2 部分 -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>1.78.1</version>
+    </dependency>
+
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

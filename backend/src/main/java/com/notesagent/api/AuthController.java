@@ -1,0 +1,74 @@
+package com.notesagent.api;
+
+import com.notesagent.auth.AuthService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 认证接口。
+ *
+ * <p>注意：**没有注册接口**（D9 关闭注册）。账号只能由管理入口创建，
+ * 见 {@code tools/CreateUserRunner}（profile=create-user）。
+ */
+@RestController
+@RequestMapping("/api/auth")
+public class AuthController {
+
+    public record LoginRequest(
+            @NotBlank @Size(min = 3, max = 64) String username,
+            @NotBlank @Size(max = 200) String password) {
+    }
+
+    public record ChangePasswordRequest(
+            @NotBlank String oldPassword,
+            @NotBlank @Size(min = 8, max = 200) String newPassword) {
+    }
+
+    private final AuthService authService;
+
+    public AuthController(AuthService authService) {
+        this.authService = authService;
+    }
+
+    @PostMapping("/login")
+    public Map<String, Object> login(@Valid @RequestBody LoginRequest request,
+                                     HttpServletRequest http) {
+        AuthService.LoginResult result =
+                authService.login(request.username(), request.password(), http.getHeader("User-Agent"));
+
+        Map<String, Object> user = new LinkedHashMap<>();
+        user.put("id", result.userId().toString());
+        user.put("username", result.username());
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("token", result.token());
+        body.put("expiresAt", result.expiresAt().toString());
+        body.put("user", user);
+        return body;
+    }
+
+    @PostMapping("/logout")
+    public Map<String, Object> logout(HttpServletRequest http) {
+        Object token = http.getAttribute(SessionAuthFilter.ATTR_TOKEN);
+        authService.logout(token == null ? null : token.toString());
+        return Map.of("ok", true);
+    }
+
+    @PostMapping("/password")
+    public Map<String, Object> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
+        authService.changePassword(
+                com.notesagent.tenant.TenantContext.require(),
+                request.oldPassword(),
+                request.newPassword());
+        // 改密后所有会话（含当前）已吊销，客户端必须重新登录
+        return Map.of("ok", true, "reauthRequired", true);
+    }
+}

@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -22,20 +23,51 @@ import org.junit.jupiter.api.TestMethodOrder;
  * <p>验证四件事：
  * <ol>
  *   <li>V1 能在真库上执行，产出 app schema；</li>
- *   <li>bootstrap 角色被正确 provision，且权限属性符合 D5（业务角色无 BYPASSRLS，运维角色有）；</li>
+ *   <li>bootstrap 角色被正确 provision，权限属性符合 D5；</li>
  *   <li>V1 的授权是"角色存在才授权"，因此可重复执行；</li>
- *   <li>U1 回滚脚本可执行，且回滚后能重新前滚（Flyway 社区版无 undo，历史记录需手工清理，见测试注释）。</li>
+ *   <li>U1 回滚脚本可执行，且回滚后能重新前滚。</li>
  * </ol>
+ *
+ * <p><b>为什么单独建一个 database</b>：回滚演练会 `DROP SCHEMA app CASCADE` 并删迁移历史，
+ * 这会破坏其他测试类的共享库状态（曾经真的把后面的 Spring 上下文搞挂）。
+ * 演练放到独立的 `migration_drill` 库，共享库保持干净。
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class MigrationTest {
 
+    private static final String DRILL_DB = "migration_drill";
     private static final String BOOTSTRAP = "db/bootstrap/01-create-roles.sql";
     private static final String ROLLBACK_V1 = "db/rollback/U1__baseline.sql";
 
+    private static String drillUrl;
+
+    @BeforeAll
+    static void prepareDrillDatabase() throws Exception {
+        try (Connection c = baseConnection(); Statement s = c.createStatement()) {
+            s.execute("create database " + DRILL_DB);
+        } catch (SQLException e) {
+            if (!"42P04".equals(e.getSQLState())) { // 42P04 = database already exists
+                throw e;
+            }
+        }
+        drillUrl = swapDatabase(PostgresTestContainer.INSTANCE.getJdbcUrl(), DRILL_DB);
+    }
+
+    private static Connection baseConnection() throws SQLException {
+        return DriverManager.getConnection(
+                PostgresTestContainer.INSTANCE.getJdbcUrl(),
+                PostgresTestContainer.INSTANCE.getUsername(),
+                PostgresTestContainer.INSTANCE.getPassword());
+    }
+
+    /** 把 JDBC URL 里的库名换掉，保留原有查询参数。 */
+    static String swapDatabase(String url, String database) {
+        return url.replaceFirst("/[^/?]+(\\?|$)", "/" + database + "$1");
+    }
+
     private Flyway flyway() {
         return Flyway.configure()
-                .dataSource(PostgresTestContainer.INSTANCE.getJdbcUrl(),
+                .dataSource(drillUrl,
                         PostgresTestContainer.INSTANCE.getUsername(),
                         PostgresTestContainer.INSTANCE.getPassword())
                 .locations("classpath:db/migration")
@@ -44,10 +76,10 @@ class MigrationTest {
 
     @Test
     @Order(1)
-    @DisplayName("V1 迁移：建出 app schema，且 Flyway 历史记录成功")
+    @DisplayName("V1 迁移：建出 app schema，Flyway 历史记录全部成功")
     void v1CreatesAppSchema() throws Exception {
         var result = flyway().migrate();
-        assertThat(result.migrationsExecuted).isGreaterThanOrEqualTo(0);
+        assertThat(result.migrationsExecuted).isGreaterThanOrEqualTo(1);
 
         assertThat(queryInt("select count(*) from information_schema.schemata where schema_name = 'app'"))
                 .isEqualTo(1);
@@ -78,38 +110,40 @@ class MigrationTest {
 
     @Test
     @Order(4)
-    @DisplayName("V1 可重复执行（授权是幂等的）")
-    void v1IsIdempotent() throws Exception {
-        // Flyway 已记录 V1 时不重复执行；这里直接再跑一次迁移，应当不报错
-        assertThat(flyway().migrate().migrationsExecuted).isEqualTo(0);
+    @DisplayName("重复迁移不重复执行（幂等）")
+    void migrationIsIdempotent() {
+        assertThat(flyway().migrate().migrationsExecuted).isZero();
     }
 
     @Test
     @Order(5)
-    @DisplayName("回滚演练：执行 U1 后 app schema 消失，清理历史后可重新前滚")
+    @DisplayName("回滚演练：执行 U1 后 app schema 消失，清空历史后可重新前滚")
     void downThenUpDrill() throws Exception {
+        int totalMigrations = queryInt("select count(*) from flyway_schema_history");
+
         // 1) 回滚
         executeSqlResource(ROLLBACK_V1);
         assertThat(queryInt("select count(*) from information_schema.schemata where schema_name = 'app'"))
                 .as("U1 执行后 app schema 应不存在")
                 .isEqualTo(0);
 
-        // 2) Flyway 社区版没有 undo：历史表仍认为 V1 已应用，
-        //    所以演练时必须手工清掉该版本记录，否则 migrate() 会直接跳过。
-        execute("delete from flyway_schema_history where version = '1'");
+        // 2) Flyway 社区版没有 undo：历史表仍认为迁移已应用。
+        //    演练时必须把历史清空（真实环境的回滚会走"恢复备份"，不是这条路径）。
+        execute("delete from flyway_schema_history");
 
-        // 3) 重新前滚
-        assertThat(flyway().migrate().migrationsExecuted).isEqualTo(1);
+        // 3) 重新前滚：V1、V2 会按顺序重新执行
+        assertThat(flyway().migrate().migrationsExecuted).isEqualTo(totalMigrations);
         assertThat(queryInt("select count(*) from information_schema.schemata where schema_name = 'app'"))
                 .as("重新前滚后 app schema 应恢复")
                 .isEqualTo(1);
+        assertThat(queryInt("select count(*) from information_schema.tables "
+                + "where table_schema = 'app' and table_name = 'users'")).isEqualTo(1);
     }
 
     // ---------- helpers ----------
 
     private Connection conn() throws SQLException {
-        return DriverManager.getConnection(
-                PostgresTestContainer.INSTANCE.getJdbcUrl(),
+        return DriverManager.getConnection(drillUrl,
                 PostgresTestContainer.INSTANCE.getUsername(),
                 PostgresTestContainer.INSTANCE.getPassword());
     }

@@ -51,7 +51,7 @@
 | 0 需求澄清与范围冻结 | ✅ 已冻结 v1.1 |
 | 1 架构提案 | 🟢 1A/1B 已批准；1C/1D/1E 已按推荐批准；仅剩 C1/C2（是否启动阶段 2、是否装 JDK 21） |
 | 2 工程脚手架 | ✅ 完成：后端空壳 + PG/Flyway/三角色/Testcontainers + Harness 六块骨架 + ArchUnit + 前端 React 空壳 + 双 job CI |
-| 3 核心领域实现 | ⏸ 未开始（11 个切片，切片 0 = 认证与租户隔离） |
+| 3 核心领域实现 | 🟡 切片 0 完成（认证 + 租户上下文）；下一步：切片 1（笔记 CRUD + 首条 RLS 策略） |
 | 4 上线准备 | ⏸ 未开始 |
 
 **当前仓库只有文档，没有任何可运行代码、包管理文件或依赖。** 这是刻意的：技术选型未批准前不写任何配置。
@@ -76,8 +76,31 @@ JAVA_HOME=~/.jdks/jdk-21.0.13.1 \
 cd frontend && npm run dev        # http://localhost:5173 ，/api 已代理到 8080
 ```
 
-**当前能力边界**：健康检查端点、PG 连接与迁移、三个数据库角色、Harness 六块骨架、一个只显示后端状态的页面。
-**还没有**：任何业务表、业务接口、模型调用、教学状态机。
+**当前能力边界**：健康检查、认证（登录/登出/改密）、`/api/me`、PG 连接与迁移、三个数据库角色、Harness 六块骨架、一个只显示后端状态的页面。
+**还没有**：任何业务表（笔记/术语/边/队列）、教学状态机、模型调用。
+
+## 创建账号（注册已关闭）
+
+D9 决定关闭注册，账号只能经管理入口创建：
+
+```bash
+JAVA_HOME=~/.jdks/jdk-21.0.13.1 \
+  java -jar backend/target/notes-agent-backend-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=create-user \
+  --create-user.username=demo \
+  --create-user.password='至少8位'
+```
+
+然后登录：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"demo","password":"至少8位"}'
+# → {"token":"...","expiresAt":"...","user":{...}}
+
+curl -H "Authorization: Bearer <token>" http://127.0.0.1:8080/api/me
+```
 
 ## 协作约定
 
