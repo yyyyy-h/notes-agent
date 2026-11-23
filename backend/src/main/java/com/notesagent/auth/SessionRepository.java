@@ -13,7 +13,7 @@ import org.springframework.stereotype.Repository;
  * <p>同样不启用 RLS（理由见 V2 迁移）：校验会话时还不知道用户是谁。
  * 所有查询都以 token 摘要或 user_id 为条件，不存在"列全部会话"的入口。
  */
-@Repository
+@Repository("authSessionRepository")
 public class SessionRepository {
 
     /** 会话行（仅可判定有效性所需的字段）。 */

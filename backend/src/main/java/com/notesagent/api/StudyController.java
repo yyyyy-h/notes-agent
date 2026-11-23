@@ -1,0 +1,93 @@
+package com.notesagent.api;
+
+import com.notesagent.study.SessionRepository;
+import com.notesagent.study.SessionService;
+import com.notesagent.study.TermStateMachine;
+import com.notesagent.tenant.TenantContext;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 学习动作接口（术语级）。
+ *
+ * <p>状态机在 {@link TermStateMachine}；会话相关动作需要会话上下文（relearn 的开关判定）。
+ */
+@RestController
+@RequestMapping("/api/terms")
+public class StudyController {
+
+    public record RestatementRequest(
+            @NotBlank @Size(max = 5000) String text,
+            @NotBlank String idempotencyKey,
+            UUID sessionId) {
+    }
+
+    public record ConfirmRequest(@NotNull UUID recitationId) {
+    }
+
+    public record AbandonRequest(@NotBlank String reason) {
+    }
+
+    public record RelearnRequest(UUID sessionId) {
+    }
+
+    private final TermStateMachine machine;
+    private final SessionService sessions;
+    private final SessionRepository sessionRepository;
+
+    public StudyController(TermStateMachine machine, SessionService sessions,
+                           SessionRepository sessionRepository) {
+        this.machine = machine;
+        this.sessions = sessions;
+        this.sessionRepository = sessionRepository;
+    }
+
+    @PostMapping("/{id}/explain")
+    public Map<String, Object> explain(@PathVariable UUID id) {
+        return machine.explain(id);
+    }
+
+    @PostMapping("/{id}/restatement")
+    public Map<String, Object> restatement(@PathVariable UUID id,
+                                           @Valid @RequestBody RestatementRequest request) {
+        return machine.submitRestatement(id, request.text(), request.idempotencyKey(),
+                request.sessionId());
+    }
+
+    @PostMapping("/{id}/confirm")
+    public Map<String, Object> confirm(@PathVariable UUID id,
+                                       @Valid @RequestBody ConfirmRequest request) {
+        return machine.confirm(id, request.recitationId());
+    }
+
+    @PostMapping("/{id}/retry")
+    public Map<String, Object> retry(@PathVariable UUID id) {
+        return machine.retryBlocked(id);
+    }
+
+    @PostMapping("/{id}/abandon")
+    public Map<String, Object> abandon(@PathVariable UUID id,
+                                       @Valid @RequestBody AbandonRequest request) {
+        return machine.abandon(id, request.reason());
+    }
+
+    @PostMapping("/{id}/relearn")
+    public Map<String, Object> relearn(@PathVariable UUID id,
+                                       @RequestBody(required = false) RelearnRequest request) {
+        UUID ownerId = TenantContext.require();
+        SessionRepository.SessionRow session = null;
+        if (request != null && request.sessionId() != null) {
+            session = sessionRepository.find(ownerId, request.sessionId()).orElse(null);
+        }
+        return machine.relearn(id, session);
+    }
+}

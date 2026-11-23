@@ -21,10 +21,13 @@ public class QueueService {
 
     private final TenantAwareJdbc tenantJdbc;
     private final TermRepository terms;
+    private final TermStateRepository states;
 
-    public QueueService(TenantAwareJdbc tenantJdbc, TermRepository terms) {
+    public QueueService(TenantAwareJdbc tenantJdbc, TermRepository terms,
+                        TermStateRepository states) {
         this.tenantJdbc = tenantJdbc;
         this.terms = terms;
+        this.states = states;
     }
 
     public Map<String, Object> enqueue(UUID termId) {
@@ -50,6 +53,13 @@ public class QueueService {
         tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
                 "insert into app.term_queue (id, owner_id, term_id, position) values (?, ?, ?, ?)",
                 UUID.randomUUID(), ownerId, termId, nextPosition));
+
+        // 入队即进入"待解释"状态：规则 3 要求新术语先入队，解释只能从 queued 出发。
+        // 只有 unknown 会被迁移；已是 declared_known / parked 等状态的不动（那是用户的判断）。
+        states.status(ownerId, termId)
+                .filter("unknown"::equals)
+                .ifPresent(s -> states.transition(ownerId, termId, "unknown", "queued"));
+
         return body;
     }
 
