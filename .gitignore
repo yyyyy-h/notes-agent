@@ -1,0 +1,34 @@
+# Java / Maven
+target/
+*.class
+*.jar
+!**/src/main/**/*.jar
+
+# 日志
+*.log
+logs/
+
+# 本地配置与密钥（绝不入库）
+.env
+.env.local
+*.pem
+*.key
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.code-workspace
+.classpath
+.project
+.settings/
+
+# 前端
+node_modules/
+dist/
+.vite/
+coverage/
+
+# 系统
+.DS_Store
+Thumbs.db

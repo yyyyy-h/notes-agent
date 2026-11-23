@@ -1,0 +1,24 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: notes-agent
+
+# 管理端点：只暴露 health / info，其余一律关闭。
+# 理由：Actuator 默认端点里有 env、configprops、heapdump 等，暴露面过大。
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+
+logging:
+  level:
+    root: INFO
+    com.notesagent: INFO

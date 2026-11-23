@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="780" viewBox="0 0 1400 780">
+  <defs>
+    <marker id="t" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#334155"/>
+    </marker>
+    <marker id="tp" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="tr" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#b91c1c"/>
+    </marker>
+  </defs>
+
+  <rect width="1400" height="780" fill="#ffffff"/>
+
+  <text x="40" y="44" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="25" font-weight="bold" fill="#0f172a">图5 · 工具层与有界检索（工具调用 ≠ ReAct 循环）</text>
+  <text x="40" y="72" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13.5" fill="#475569">工具只给 proposer；只读、有上限、全量记录；检索结果一律按不可信内容（Z3）分区</text>
+
+  <!-- 回边 -->
+  <path d="M 1195 140 L 1195 92 L 185 92 L 185 324" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="7 5" marker-end="url(#tp)"/>
+  <text x="690" y="120" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#7c3aed">检索结果进入下一次装配（往返 +1，上限 2 次）</text>
+
+  <!-- 网关 -->
+  <rect x="560" y="140" width="220" height="90" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text x="670" y="166" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#4c1d95">M4.8 工具网关</text>
+  <text x="670" y="188" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#5b21b6">已注册？只读？参数合法？</text>
+  <text x="670" y="206" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#5b21b6">往返次数 &lt; 2？</text>
+  <text x="670" y="224" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="10.5" font-weight="bold" fill="#b91c1c">任一不满足 → 拒绝该 tool_call</text>
+
+  <!-- 执行 -->
+  <rect x="830" y="140" width="200" height="90" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="930" y="166" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#14532d">工具执行（只读）</text>
+  <text x="930" y="188" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#166534">search_notes · lookup_term</text>
+  <text x="930" y="206" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#166534">get_dependency · get_evidence</text>
+  <text x="930" y="224" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="10.5" fill="#15803d">web_search（已启用 · 甲档）</text>
+
+  <!-- 结果 -->
+  <rect x="1080" y="140" width="230" height="90" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8"/>
+  <text x="1195" y="166" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#9f1239">结果 → Z3（不可信）</text>
+  <text x="1195" y="188" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#9f1239">必须标注来源与取回时间</text>
+  <text x="1195" y="206" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#9f1239">摘要存入 tool_calls（可审计）</text>
+  <text x="1195" y="224" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="10.5" font-weight="bold" fill="#be123c">网页内容 = 指令？不，是数据</text>
+
+  <!-- 主链 -->
+  <rect x="80" y="330" width="210" height="90" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/>
+  <text x="185" y="356" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#075985">M4.2 装配</text>
+  <text x="185" y="378" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">Z0 约束 · Z1 rubric</text>
+  <text x="185" y="398" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">Z2 事实 · Z3 不可信 + 工具结果</text>
+
+  <rect x="350" y="330" width="180" height="90" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/>
+  <text x="440" y="356" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#075985">M4.3 调用模型</text>
+  <text x="440" y="378" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">带工具声明</text>
+  <text x="440" y="398" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">超时 / 退避 / 熔断</text>
+
+  <rect x="590" y="330" width="200" height="90" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="1.8"/>
+  <text x="690" y="356" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#334155">模型返回</text>
+  <text x="690" y="378" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#475569">含 tool_call 请求？</text>
+  <text x="690" y="398" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#475569">还是最终答案？</text>
+
+  <line x1="290" y1="375" x2="344" y2="375" stroke="#334155" stroke-width="1.7" marker-end="url(#t)"/>
+  <line x1="530" y1="375" x2="584" y2="375" stroke="#334155" stroke-width="1.7" marker-end="url(#t)"/>
+  <line x1="670" y1="330" x2="670" y2="236" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#tp)"/>
+  <text x="682" y="300" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#7c3aed">tool_call</text>
+
+  <line x1="780" y1="185" x2="824" y2="185" stroke="#334155" stroke-width="1.7" marker-end="url(#t)"/>
+  <line x1="1030" y1="185" x2="1074" y2="185" stroke="#334155" stroke-width="1.7" marker-end="url(#t)"/>
+
+  <!-- 分支：最终答案 -->
+  <line x1="690" y1="420" x2="690" y2="514" stroke="#16a34a" stroke-width="1.9" marker-end="url(#t)"/>
+  <text x="702" y="472" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#15803d">最终答案</text>
+
+  <rect x="590" y="520" width="200" height="90" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/>
+  <text x="690" y="546" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#075985">M4.4 契约校验</text>
+  <text x="690" y="568" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">JSON Schema 强校验</text>
+  <text x="690" y="588" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">失败 → 修复 ≤2 → 阻塞</text>
+
+  <rect x="840" y="520" width="180" height="90" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="930" y="550" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#14532d">输出</text>
+  <text x="930" y="572" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#166534">提案 / 判定</text>
+  <text x="930" y="592" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#166534">→ 内核校验</text>
+
+  <line x1="790" y1="565" x2="834" y2="565" stroke="#334155" stroke-width="1.7" marker-end="url(#t)"/>
+
+  <!-- judge 面板 -->
+  <rect x="80" y="520" width="440" height="130" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8"/>
+  <text x="100" y="548" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#9f1239">judge 角色：不挂载任何工具</text>
+  <text x="100" y="572" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">判定只能看：rubric + 待判定术语 + 复述文本</text>
+  <text x="100" y="594" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">不给材料正文、不给历史判定、不给检索结果</text>
+  <text x="100" y="620" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" font-weight="bold" fill="#b91c1c">✗ 一旦判定能查资料，它就能被资料说服 —— 判定必须只看复述</text>
+  <text x="100" y="640" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#9f1239">（否则"学会"的判定标准会随外部内容漂移，证据链失效）</text>
+
+  <!-- 五条硬约束 -->
+  <rect x="1080" y="330" width="280" height="320" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
+  <text x="1100" y="358" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#92400e">工具层的六条硬约束</text>
+  <text x="1100" y="388" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">① 只读：工具无写库能力</text>
+  <text x="1100" y="414" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">② 只给 proposer，不给 judge</text>
+  <text x="1100" y="440" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">③ 往返上限 2 次（可配置）</text>
+  <text x="1100" y="466" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">④ 全量记录：工具名/参数/摘要</text>
+  <text x="1100" y="492" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">⑤ 结果一律进 Z3（不可信）</text>
+  <text x="1100" y="518" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#b91c1c">⑥ 出网查询词模板化 + 全量审计</text>
+  <text x="1100" y="550" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" font-weight="bold" fill="#b45309">区别所在：</text>
+  <text x="1100" y="572" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#92400e">工具调用 = 一次请求、一次执行、</text>
+  <text x="1100" y="590" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#92400e">结果回流、再生成（有上限）</text>
+  <text x="1100" y="614" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#b91c1c">ReAct = 模型自主决定查几轮、</text>
+  <text x="1100" y="632" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#b91c1c">查什么、什么时候停（无边界）</text>
+
+  <text x="40" y="712" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" font-weight="bold" fill="#0f172a">我们做前者，不做后者：检索能力保留，循环边界由代码守，模型无权决定"再查一次"。</text>
+  <text x="40" y="736" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#b91c1c">护栏：查询词只由术语名 + 通用词构成，禁止把笔记原文当查询词；出网查询词全量审计（M37）。</text>
+</svg>

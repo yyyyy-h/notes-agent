@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="940" viewBox="0 0 1400 940">
+  <defs>
+    <marker id="d" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#334155"/>
+    </marker>
+    <marker id="dg" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect width="1400" height="940" fill="#ffffff"/>
+
+  <text x="40" y="48" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="25" font-weight="bold" fill="#0f172a">图6 · 知识体检：从"问一个点"到"只补缺口"</text>
+  <text x="40" y="76" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13.5" fill="#475569">联网查应有依赖 → 对照你的知识图谱求差 → 只讲缺的节点与缺的边；诊断阶段只读，不改变任何状态</text>
+
+  <!-- 主链 8 步 -->
+  <rect x="480" y="104" width="440" height="64" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/>
+  <text x="700" y="128" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#075985">① 你问一个知识点</text>
+  <text x="700" y="150" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">「幂等是什么」「我想学幂等」</text>
+
+  <rect x="480" y="198" width="440" height="64" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/>
+  <text x="700" y="222" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#075985">② 先给一句答案 + 追问</text>
+  <text x="700" y="244" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">"要不要补缺口？"—— 不强行进入诊断</text>
+
+  <rect x="480" y="292" width="440" height="64" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.8"/>
+  <text x="700" y="316" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#075985">③ 抽取目标概念</text>
+  <text x="700" y="338" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#0c4a6e">归一化后匹配你的术语库（匹配不上记为候选）</text>
+
+  <rect x="480" y="386" width="440" height="64" rx="9" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.8"/>
+  <text x="700" y="410" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#4c1d95">④ 产出候选依赖（2 阶 · 可截断）</text>
+  <text x="700" y="432" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#5b21b6">模型结构化产出 + 联网佐证；超深部分截断但必须可见</text>
+
+  <rect x="480" y="480" width="440" height="64" rx="9" fill="#fef9c3" stroke="#ca8a04" stroke-width="1.8"/>
+  <text x="700" y="504" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#713f12">⑤ 与你的知识图谱求差</text>
+  <text x="700" y="526" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#854d0e">只读：不改任何术语状态、不建任何边</text>
+
+  <rect x="480" y="574" width="440" height="64" rx="9" fill="#fef9c3" stroke="#ca8a04" stroke-width="1.8"/>
+  <text x="700" y="598" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#713f12">⑥ 缺口报告（可裁剪 · 约 15 秒）</text>
+  <text x="700" y="620" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#854d0e">逐条：接受 / 剔除 / 标为"已会"；显示每条的理由</text>
+
+  <rect x="480" y="668" width="440" height="64" rx="9" fill="#dcfce7" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="700" y="692" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#14532d">⑦ 你确认 → 生成教学计划</text>
+  <text x="700" y="714" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#166534">本次 ≤3 个节点；其余进跨会话待学清单</text>
+
+  <rect x="480" y="762" width="440" height="64" rx="9" fill="#f1f5f9" stroke="#475569" stroke-width="1.8"/>
+  <text x="700" y="786" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="14" font-weight="bold" fill="#334155">⑧ 进入会话（现有状态机）</text>
+  <text x="700" y="808" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#475569">术语预算 · 强制停滞 · 三段判定 · 证据落库</text>
+
+  <line x1="700" y1="168" x2="700" y2="192" stroke="#334155" stroke-width="1.7" marker-end="url(#d)"/>
+  <line x1="700" y1="262" x2="700" y2="286" stroke="#334155" stroke-width="1.7" marker-end="url(#d)"/>
+  <line x1="700" y1="356" x2="700" y2="380" stroke="#334155" stroke-width="1.7" marker-end="url(#d)"/>
+  <line x1="700" y1="450" x2="700" y2="474" stroke="#334155" stroke-width="1.7" marker-end="url(#d)"/>
+  <line x1="700" y1="544" x2="700" y2="568" stroke="#334155" stroke-width="1.7" marker-end="url(#d)"/>
+  <line x1="700" y1="638" x2="700" y2="662" stroke="#334155" stroke-width="1.7" marker-end="url(#d)"/>
+  <line x1="700" y1="732" x2="700" y2="756" stroke="#334155" stroke-width="1.7" marker-end="url(#d)"/>
+
+  <!-- 只要答案分支 -->
+  <rect x="960" y="198" width="340" height="64" rx="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="1130" y="222" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13.5" font-weight="bold" fill="#64748b">"只要答案" → 到此为止</text>
+  <text x="1130" y="244" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#94a3b8">不进入诊断，不写计划</text>
+
+  <line x1="920" y1="230" x2="954" y2="230" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#dg)"/>
+
+  <!-- 左：差集规则 -->
+  <rect x="60" y="100" width="390" height="400" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="1.6"/>
+  <text x="84" y="130" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="bold" fill="#0f172a">差集：缺 = 应有 − 你有</text>
+
+  <circle cx="88" cy="166" r="4.5" fill="#16a34a"/>
+  <text x="102" y="170" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#334155">confirmed（有证据）→ 视为"有"</text>
+  <circle cx="88" cy="196" r="4.5" fill="#d97706"/>
+  <text x="102" y="200" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#334155">declared_known（自评）→ 一句话抽查</text>
+  <text x="102" y="220" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#b45309">答不上来 → 降级为"缺"</text>
+  <circle cx="88" cy="246" r="4.5" fill="#b91c1c"/>
+  <text x="102" y="250" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#334155">其他任何状态 → "缺"</text>
+  <circle cx="88" cy="276" r="4.5" fill="#b91c1c"/>
+  <text x="102" y="280" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" fill="#334155">两端都有 + 关系边不存在 → "缺边"</text>
+
+  <line x1="84" y1="300" x2="426" y2="300" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="84" y="326" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" font-weight="bold" fill="#0f172a">排序</text>
+  <text x="84" y="348" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">拓扑序（前置在前）+ 被依赖度数降序</text>
+  <text x="84" y="372" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">被依赖越多，越先教</text>
+  <text x="84" y="404" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" font-weight="bold" fill="#b91c1c">诊断只写自己的快照，不动你的图谱。</text>
+  <text x="84" y="426" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#b91c1c">只有"确认"之后才产生教学计划。</text>
+
+  <line x1="450" y1="235" x2="474" y2="235" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5 4"/>
+
+  <!-- 右：三种病 -->
+  <rect x="960" y="300" width="380" height="420" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
+  <text x="984" y="330" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="bold" fill="#92400e">三种病，三种教法</text>
+
+  <text x="984" y="362" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12.5" font-weight="bold" fill="#0f172a">缺节点</text>
+  <text x="984" y="384" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">整段讲解 + 节点复述 + 强制停滞</text>
+  <text x="984" y="404" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#b45309">占 1 个节点配额</text>
+
+  <text x="984" y="436" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12.5" font-weight="bold" fill="#0f172a">缺边（你会节点，但不知道关系）</text>
+  <text x="984" y="458" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">只讲关系，不重讲节点</text>
+  <text x="984" y="478" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#b45309">0 配额 · 关系复述通过即建边</text>
+
+  <text x="984" y="510" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12.5" font-weight="bold" fill="#0f172a">都不缺</text>
+  <text x="984" y="532" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">不教，直接告诉你"你已经会了"</text>
+
+  <line x1="984" y1="556" x2="1316" y2="556" stroke="#fcd34d" stroke-width="1.4"/>
+  <text x="984" y="582" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" font-weight="bold" fill="#b91c1c">截断必须可见</text>
+  <text x="984" y="604" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">「还有 7 个更深的前置未展开」</text>
+  <text x="984" y="626" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#475569">不显示 = 假装缺口已经全了</text>
+  <text x="984" y="660" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" font-weight="bold" fill="#92400e">你不同意的依赖，可以当场剔除。</text>
+  <text x="984" y="682" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11.5" fill="#92400e">这是让"教你缺什么"变可信的唯一机制。</text>
+  <text x="984" y="704" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#b45309">（D1：必须你确认，系统不得自动开始）</text>
+
+  <text x="40" y="880" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="12" font-weight="bold" fill="#0f172a">成本对比：不做诊断 = 可能教错方向；做过头 = 一次列 30 个缺口劝退你。所以：2 阶 + 3 个配额 + 截断可见。</text>
+  <text x="40" y="906" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="11" fill="#94a3b8">阶段 1E · 已按推荐批准（D1–D6）</text>
+</svg>
