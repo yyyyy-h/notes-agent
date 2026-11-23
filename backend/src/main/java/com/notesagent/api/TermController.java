@@ -60,6 +60,12 @@ public class TermController {
         return toJson(terms.get(id));
     }
 
+    /** 按名字查（聊天入口用）。未找到返回 404。 */
+    @GetMapping("/lookup")
+    public Map<String, Object> lookup(@org.springframework.web.bind.annotation.RequestParam String name) {
+        return toJson(terms.lookup(name));
+    }
+
     private static Map<String, Object> toJson(Term term) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", term.id().toString());

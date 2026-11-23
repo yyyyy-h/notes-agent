@@ -98,6 +98,18 @@ export const listTerms = () => api<{ items: Term[]; total: number }>('/api/terms
 
 export const getTerm = (id: string) => api<Term>(`/api/terms/${id}`);
 
+/** 按名字查术语；没找到返回 null（聊天入口据此决定是否创建）。 */
+export async function lookupTerm(name: string): Promise<Term | null> {
+  try {
+    return await api<Term>(`/api/terms/lookup?name=${encodeURIComponent(name)}`);
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export const createTerm = (name: string) =>
   api<Term>('/api/terms', { method: 'POST', body: JSON.stringify({ name }) });
 

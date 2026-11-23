@@ -1,18 +1,8 @@
 import { useEffect, useState } from 'react';
-import {
-  createTerm,
-  enqueueTerm,
-  listTerms,
-  startSession,
-  type Term,
-} from '../api/client';
+import { createTerm, enqueueTerm, listTerms, type Term } from '../api/client';
 
-/** 术语台：查看/创建术语、入队、开始一次学习。 */
-export default function DashboardView({
-  onStartSession,
-}: {
-  onStartSession: (sessionId: string) => void;
-}) {
+/** 术语库：管理术语（建、查状态、入队）。学习入口在聊天里。 */
+export default function DashboardView({ onBack }: { onBack: () => void }) {
   const [terms, setTerms] = useState<Term[]>([]);
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -47,9 +37,18 @@ export default function DashboardView({
 
   return (
     <main className="app">
-      <h1>术语台</h1>
+      <div className="row space-between" style={{ marginBottom: 18 }}>
+        <div>
+          <div className="eyebrow">管理</div>
+          <h1>术语库</h1>
+        </div>
+        <button className="ghost" onClick={onBack}>
+          回到对话
+        </button>
+      </div>
+
       <p className="hint">
-        先建术语 → 入队 → 开始学习。学习过程中：讲解（可引入新词）→ 复述 → 判定 → 你确认。
+        这里只管理术语。学习请回到对话里说一句「我想学 XXX」，Agent 会开始讲解。
       </p>
 
       <section className="card">
@@ -61,6 +60,7 @@ export default function DashboardView({
             onChange={(e) => setName(e.target.value)}
           />
           <button
+            className="primary"
             disabled={busy || name.trim() === ''}
             onClick={() =>
               run(async () => {
@@ -81,8 +81,8 @@ export default function DashboardView({
       )}
 
       <section className="card">
-        <h2>我的术语（{terms.length}）</h2>
-        {terms.length === 0 && <p className="muted">还没有术语。先建一个。</p>}
+        <h2>全部术语（{terms.length}）</h2>
+        {terms.length === 0 && <p className="muted">还没有术语。先建一个，或者直接在对话里说你想学什么。</p>}
         <ul className="list">
           {terms.map((term) => {
             const canonical =
@@ -99,17 +99,6 @@ export default function DashboardView({
                     onClick={() => run(async () => enqueueTerm(term.id))}
                   >
                     入队
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        const session = await startSession(term.id);
-                        onStartSession(session.sessionId);
-                      })
-                    }
-                  >
-                    开始学习
                   </button>
                 </div>
               </li>

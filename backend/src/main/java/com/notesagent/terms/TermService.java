@@ -48,6 +48,17 @@ public class TermService {
         return terms.findById(ownerId, termId).orElseThrow(TermService::notFound);
     }
 
+    /**
+     * 按名字查术语（规范名或别名）。聊天入口用它判断"这个知识点是不是已经建过了"。
+     * 找不到 → 404 TERM_NOT_FOUND（前端据此创建）。
+     */
+    public Term lookup(String name) {
+        UUID ownerId = com.notesagent.tenant.TenantContext.require();
+        String key = TermNameNormalizer.key(name);
+        UUID termId = terms.findTermIdByNameKey(ownerId, key).orElseThrow(TermService::notFound);
+        return terms.findById(ownerId, termId).orElseThrow(TermService::notFound);
+    }
+
     public java.util.List<Term> list() {
         return terms.list(com.notesagent.tenant.TenantContext.require(), LIST_LIMIT);
     }
