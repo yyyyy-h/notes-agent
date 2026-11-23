@@ -118,6 +118,38 @@ curl -X POST http://127.0.0.1:8080/api/auth/login \
 curl -H "Authorization: Bearer <token>" http://127.0.0.1:8080/api/me
 ```
 
+## 仓库结构
+
+```
+backend/          Java 21 + Spring Boot：状态机、强制停滞、RLS、术语预算、证据链（内核）
+frontend/         React 19 + TS：聊天式学习界面
+agent-service/    Python 3.12 + FastAPI：上下文装配、提示词、模型调用（思考层，不碰数据库）
+contracts/        两端共用的 JSON Schema 与 fixtures（唯一契约真相）
+docs/             决策台账、架构、验收剧本、数据模型
+scripts/          verify.sh / verify-frontend.sh / verify-agent.sh / push.sh
+```
+
+## 两条门禁（都必须绿）
+
+```bash
+bash scripts/verify.sh           # Java 内核：92 个测试
+bash scripts/verify-frontend.sh  # 前端：类型检查 + 测试 + 构建
+bash scripts/verify-agent.sh     # Python：19 个测试（含跨语言契约测试）
+```
+
+## 启动 agent-service
+
+```bash
+cd agent-service
+python -m venv .venv
+./.venv/Scripts/pip install -r requirements.txt    # Windows
+# ./.venv/bin/pip install -r requirements.txt     # macOS/Linux
+LLM_API_KEY=sk-... ./.venv/Scripts/python -m uvicorn app.main:app --port 8001
+```
+
+> 当前 Java 内核**尚未切到** Python 服务（P3 灰度未做），线上链路仍走 Java 实现；
+> Python 服务已可独立运行并通过真机验证（`/v1/teach`、`/v1/judge`）。
+
 ## 界面怎么用
 
 1. 起数据库 + 后端（见上面第 1、3 步），再起前端：`cd frontend && npm run dev`

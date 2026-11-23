@@ -1,0 +1,110 @@
+"""契约模型：与 contracts/agent-v1.schema.json 一一对应。
+
+这份文件是 Python 侧对契约的**类型化视图**；真正的校验仍以 JSON Schema 为准
+（两端共用同一份 schema 文件，避免各写各的）。
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+Role = Literal["proposer", "judge", "diagram"]
+
+TermStatus = Literal[
+    "unknown", "queued", "explained", "judging", "blocked",
+    "confirmed", "declared_known", "parked",
+]
+
+Dimension = Literal["M1", "M2", "M3", "B1", "B2"]
+
+
+class TermRef(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    status: TermStatus
+
+
+class Gap(BaseModel):
+    dimension: Dimension
+    count: int = Field(ge=0)
+
+
+class Material(BaseModel):
+    source: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=4000)
+    score: float | None = None
+
+
+class TermFact(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    definition: str | None = Field(default=None, max_length=5000)
+
+
+class Facts(BaseModel):
+    term: TermFact
+    anchors: list[TermRef] = Field(default_factory=list, max_length=32)
+    prerequisites: list[TermRef] = Field(default_factory=list, max_length=32)
+    gaps: list[Gap] = Field(default_factory=list, max_length=16)
+    materials: list[Material] = Field(default_factory=list, max_length=8)
+    restatement: str | None = Field(default=None, max_length=5000)
+
+
+class Constraints(BaseModel):
+    max_new_terms: int = Field(default=2, ge=0, le=5)
+    forbidden_terms: list[str] = Field(default_factory=list, max_length=200)
+    style: Literal["minimal", "example_first", "contrast"] | None = None
+    max_explanation_chars: int | None = Field(default=None, ge=80, le=4000)
+
+
+class AgentRequest(BaseModel):
+    request_id: uuid.UUID
+    role: Role
+    locale: str = "zh-CN"
+    facts: Facts
+    constraints: Constraints = Field(default_factory=Constraints)
+
+
+class DeclaredTerm(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    definition: str | None = Field(default=None, max_length=1000)
+
+
+class Proposal(BaseModel):
+    explanation: str = Field(min_length=20, max_length=4000)
+    new_terms: list[DeclaredTerm] = Field(default_factory=list, max_length=2)
+
+
+class Judgement(BaseModel):
+    passed: bool
+    mandatory_missing: list[str]
+    bonus_missing: list[str]
+    feedback: str = Field(max_length=500)
+
+
+class Usage(BaseModel):
+    tokens_in: int = Field(default=0, ge=0)
+    tokens_out: int = Field(default=0, ge=0)
+    latency_ms: int = Field(default=0, ge=0)
+
+
+class Trace(BaseModel):
+    prompt_version: str
+    model: str
+    context_hash: str
+    repair_attempts: int = Field(default=0, ge=0)
+
+
+class ErrorBody(BaseModel):
+    code: str
+    message: str
+
+
+class AgentResponse(BaseModel):
+    request_id: uuid.UUID
+    status: Literal["ok", "rejected", "unavailable"]
+    payload: Proposal | Judgement | None = None
+    error: ErrorBody | None = None
+    usage: Usage | None = None
+    trace: Trace | None = None

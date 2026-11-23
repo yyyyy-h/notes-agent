@@ -1,0 +1,27 @@
+"""提示词加载：文件即版本，改内容必须新建文件并升版本号。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+PROMPT_DIR = Path(__file__).parent / "prompts"
+
+PROPOSER_VERSION = "proposer-system-v1"
+JUDGE_VERSION = "judge-system-v1"
+RUBRIC_VERSION = "judge-rubric-v1"
+
+
+def _read(name: str) -> str:
+    return (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
+
+
+def proposer_system() -> str:
+    return _read(PROPOSER_VERSION)
+
+
+def judge_system() -> str:
+    return _read(JUDGE_VERSION)
+
+
+def judge_rubric() -> str:
+    return _read(RUBRIC_VERSION)

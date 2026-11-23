@@ -1,0 +1,13 @@
+{
+  "request_id": "8b2e4c71-2a3f-4b8e-9c1d-7f6a5b4c3d2e",
+  "role": "judge",
+  "locale": "zh-CN",
+  "facts": {
+    "term": { "name": "幂等" },
+    "gaps": [
+      { "dimension": "M2", "count": 2 }
+    ],
+    "restatement": "幂等就是重复执行结果一样，很多地方都要用。"
+  },
+  "constraints": {}
+}

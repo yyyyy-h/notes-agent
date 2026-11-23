@@ -1,0 +1,15 @@
+{
+  "request_id": "3f0c2b1a-9d4e-4a6b-8c2f-0e5d7a1b3c90",
+  "status": "ok",
+  "payload": {
+    "explanation": "你已经会了重试，所以这里直说：重试会带来重复请求，幂等就是用来兜住它的。注意边界——查询天然幂等，而每次生成新订单号的下单不幂等。",
+    "new_terms": []
+  },
+  "usage": { "tokens_in": 812, "tokens_out": 330, "latency_ms": 4120 },
+  "trace": {
+    "prompt_version": "proposer-system-v1",
+    "model": "deepseek-flash",
+    "context_hash": "sha256:9a1c...",
+    "repair_attempts": 0
+  }
+}

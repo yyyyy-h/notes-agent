@@ -32,3 +32,8 @@ coverage/
 # 系统
 .DS_Store
 Thumbs.db
+
+# Python agent-service
+agent-service/.venv/
+agent-service/**/__pycache__/
+agent-service/.pytest_cache/

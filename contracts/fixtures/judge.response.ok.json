@@ -1,0 +1,17 @@
+{
+  "request_id": "8b2e4c71-2a3f-4b8e-9c1d-7f6a5b4c3d2e",
+  "status": "ok",
+  "payload": {
+    "passed": false,
+    "mandatory_missing": ["M2", "M3"],
+    "bonus_missing": ["B1"],
+    "feedback": "没说清什么时候不成立，也没和重试建立关系。"
+  },
+  "usage": { "tokens_in": 640, "tokens_out": 90, "latency_ms": 2100 },
+  "trace": {
+    "prompt_version": "judge-system-v1",
+    "model": "deepseek-flash",
+    "context_hash": "sha256:7b3d...",
+    "repair_attempts": 0
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "request_id": "3f0c2b1a-9d4e-4a6b-8c2f-0e5d7a1b3c90",
+  "role": "proposer",
+  "locale": "zh-CN",
+  "facts": {
+    "term": { "name": "幂等", "definition": "同一请求重复执行对状态影响相同" },
+    "anchors": [
+      { "name": "重试", "status": "confirmed" }
+    ],
+    "prerequisites": [
+      { "name": "重试", "status": "confirmed" }
+    ],
+    "gaps": [
+      { "dimension": "M2", "count": 2 }
+    ],
+    "materials": [
+      { "source": "note-42", "text": "网关重试要谨慎，避免重复下单。", "score": 0.81 }
+    ]
+  },
+  "constraints": {
+    "max_new_terms": 2,
+    "forbidden_terms": ["执行流"],
+    "style": "minimal"
+  }
+}

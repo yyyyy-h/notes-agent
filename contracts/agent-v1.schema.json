@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://notes-agent.local/contracts/agent-v1.schema.json",
+  "title": "Agent Service Contract v1",
+  "description": "Java 内核与 Python Agent 服务之间的唯一契约。两端都用这份文件校验，不允许各自维护副本。",
+
+  "$defs": {
+
+    "role": { "type": "string", "enum": ["proposer", "judge", "diagram"] },
+
+    "term_ref": {
+      "type": "object",
+      "required": ["name", "status"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "status": {
+          "type": "string",
+          "enum": ["unknown", "queued", "explained", "judging", "blocked",
+                   "confirmed", "declared_known", "parked"]
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "gap": {
+      "type": "object",
+      "required": ["dimension", "count"],
+      "properties": {
+        "dimension": { "type": "string", "enum": ["M1", "M2", "M3", "B1", "B2"] },
+        "count": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+
+    "material": {
+      "type": "object",
+      "required": ["source", "text"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "score": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
+
+    "facts": {
+      "type": "object",
+      "required": ["term"],
+      "properties": {
+        "term": {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "definition": { "type": "string", "maxLength": 5000 }
+          },
+          "additionalProperties": false
+        },
+        "anchors": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/term_ref" } },
+        "prerequisites": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/term_ref" } },
+        "gaps": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/gap" } },
+        "materials": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/material" } },
+        "restatement": { "type": "string", "maxLength": 5000 }
+      },
+      "additionalProperties": false
+    },
+
+    "constraints": {
+      "type": "object",
+      "properties": {
+        "max_new_terms": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "forbidden_terms": { "type": "array", "maxItems": 200, "items": { "type": "string" } },
+        "style": { "type": "string", "enum": ["minimal", "example_first", "contrast"] },
+        "max_explanation_chars": { "type": "integer", "minimum": 80, "maximum": 4000 }
+      },
+      "additionalProperties": false
+    },
+
+    "request": {
+      "type": "object",
+      "required": ["request_id", "role", "facts"],
+      "properties": {
+        "request_id": { "type": "string", "format": "uuid" },
+        "role": { "$ref": "#/$defs/role" },
+        "locale": { "type": "string", "default": "zh-CN" },
+        "facts": { "$ref": "#/$defs/facts" },
+        "constraints": { "$ref": "#/$defs/constraints" }
+      },
+      "additionalProperties": false
+    },
+
+    "proposal": {
+      "type": "object",
+      "required": ["explanation", "new_terms"],
+      "properties": {
+        "explanation": { "type": "string", "minLength": 20, "maxLength": 4000 },
+        "new_terms": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+              "definition": { "type": "string", "maxLength": 1000 }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "judgement": {
+      "type": "object",
+      "required": ["passed", "mandatory_missing", "bonus_missing", "feedback"],
+      "properties": {
+        "passed": { "type": "boolean" },
+        "mandatory_missing": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["M1", "M2", "M3"] }
+        },
+        "bonus_missing": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["B1", "B2"] }
+        },
+        "feedback": { "type": "string", "maxLength": 500 }
+      },
+      "additionalProperties": false
+    },
+
+    "usage": {
+      "type": "object",
+      "properties": {
+        "tokens_in": { "type": "integer", "minimum": 0 },
+        "tokens_out": { "type": "integer", "minimum": 0 },
+        "latency_ms": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+
+    "trace": {
+      "type": "object",
+      "properties": {
+        "prompt_version": { "type": "string" },
+        "model": { "type": "string" },
+        "context_hash": { "type": "string" },
+        "repair_attempts": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+
+    "response": {
+      "type": "object",
+      "required": ["request_id", "status"],
+      "properties": {
+        "request_id": { "type": "string", "format": "uuid" },
+        "status": { "type": "string", "enum": ["ok", "rejected", "unavailable"] },
+        "payload": {
+          "oneOf": [
+            { "$ref": "#/$defs/proposal" },
+            { "$ref": "#/$defs/judgement" }
+          ]
+        },
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string" },
+            "message": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "usage": { "$ref": "#/$defs/usage" },
+        "trace": { "$ref": "#/$defs/trace" }
+      },
+      "additionalProperties": false
+    }
+  },
+
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ]
+}

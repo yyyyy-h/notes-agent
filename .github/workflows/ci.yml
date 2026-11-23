@@ -42,7 +42,6 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-
     steps:
       - name: 检出
         uses: actions/checkout@v4
@@ -69,3 +68,28 @@ jobs:
       - name: 构建
         working-directory: frontend
         run: npm run build
+
+  # Python Agent 服务：只做"思考层"，不碰数据库。
+  # 契约测试用的是 contracts/ 下与 Java 共享的同一份 schema 与 fixtures。
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: agent-service/requirements.txt
+
+      - name: 安装依赖
+        working-directory: agent-service
+        run: pip install -r requirements.txt
+
+      - name: 单测 + 跨语言契约测试
+        working-directory: agent-service
+        run: python -m pytest -q
