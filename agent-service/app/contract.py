@@ -97,6 +97,7 @@ class PlanEdge(BaseModel):
 
 
 class PlanProposal(BaseModel):
+    goal: str = Field(min_length=1, max_length=200)
     nodes: list[PlanNode] = Field(max_length=6)
     edges: list[PlanEdge] = Field(default_factory=list, max_length=10)
     order: list[str] = Field(default_factory=list, max_length=6)

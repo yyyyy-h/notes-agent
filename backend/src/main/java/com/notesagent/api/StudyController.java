@@ -67,6 +67,12 @@ public class StudyController {
         this.teachService = teachService;
     }
 
+    /** 自认掌握：判定未通过时，用户宣布自己会了（证据标记为 self）。 */
+    @PostMapping("/{id}/self-confirm")
+    public Map<String, Object> selfConfirm(@PathVariable UUID id) {
+        return machine.selfConfirm(id);
+    }
+
     /**
      * 流式讲解（SSE）：边生成边推，校验通过才算数。
      * 前端只需用 fetch + ReadableStream 读事件，不需要 EventSource（我们要带 Bearer）。

@@ -8,8 +8,8 @@ PROMPT_DIR = Path(__file__).parent / "prompts"
 
 PROPOSER_VERSION = "proposer-system-v1"
 JUDGE_VERSION = "judge-system-v1"
-RUBRIC_VERSION = "judge-rubric-v1"
-PLAN_VERSION = "plan-system-v2"
+RUBRIC_VERSION = "judge-rubric-v2"
+PLAN_VERSION = "plan-system-v3"
 
 
 def _read(name: str) -> str:

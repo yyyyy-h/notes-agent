@@ -84,7 +84,8 @@ public class HttpPlanClient implements PlanPort {
             List<String> order = new ArrayList<>();
             payload.path("order").forEach(o -> order.add(o.asText()));
 
-            return new Plan(nodes, edges, order, payload.path("rationale").asText(null));
+            return new Plan(payload.path("goal").asText(""), nodes, edges, order,
+                    payload.path("rationale").asText(null));
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {

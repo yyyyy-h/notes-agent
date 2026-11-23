@@ -133,6 +133,7 @@ public class TermStateMachine {
         if (!states.transition(ownerId, termId, "judging", "confirmed")) {
             throw new ApiException(409, "INVALID_TRANSITION", "状态已被并发修改，请刷新");
         }
+        states.setConfirmedBy(ownerId, termId, "judgement");
         // 一个教学段 = 一次讲解 + 复述；确认掌握即关闭该段
         steps.closeOpen(ownerId, termId);
         return stateOf(termId, "confirmed");
@@ -206,5 +207,32 @@ public class TermStateMachine {
             sb.append('"').append(items.get(i).replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
         }
         return sb.append(']').toString();
+    }
+
+    /**
+     * **自认掌握**（R27）：判定未通过时，用户仍可宣布自己会了。
+     *
+     * <p>证据必须诚实：只允许从 `explained` / `blocked` 进入，
+     * 且 `confirmed_by = 'self'`——界面与统计都能看出"没有判定证据"。
+     * 已确认的术语不能再次自认（幂等）。
+     */
+    public Map<String, Object> selfConfirm(UUID termId) {
+        UUID ownerId = TenantContext.require();
+        String current = states.status(ownerId, termId)
+                .orElseThrow(() -> new ApiException(404, "TERM_NOT_FOUND", "术语不存在"));
+
+        if ("confirmed".equals(current)) {
+            return stateOf(termId, "confirmed");
+        }
+        if (!"explained".equals(current) && !"blocked".equals(current)) {
+            throw new ApiException(409, "INVALID_TRANSITION",
+                    "只有已讲解（explained）或被阻塞（blocked）的术语可以自认掌握，当前状态: " + current);
+        }
+        if (!states.transition(ownerId, termId, current, "confirmed")) {
+            throw new ApiException(409, "INVALID_TRANSITION", "状态已被并发修改，请刷新");
+        }
+        states.setConfirmedBy(ownerId, termId, "self");
+        steps.closeOpen(ownerId, termId);
+        return stateOf(termId, "confirmed");
     }
 }

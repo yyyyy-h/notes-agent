@@ -22,7 +22,8 @@ public interface PlanPort {
     record Edge(String from, String to, String type, String why) {
     }
 
-    record Plan(List<Node> nodes, List<Edge> edges, List<String> order, String rationale) {
+    record Plan(String goal, List<Node> nodes, List<Edge> edges, List<String> order,
+                String rationale) {
     }
 
     Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms, List<EdgeRef> existingEdges);

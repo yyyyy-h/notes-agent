@@ -42,6 +42,13 @@ public class TermStateRepository {
                 to, to, to, termId, ownerId, from)) == 1;
     }
 
+    /** 记录掌握依据：judgement（判定通过后确认） / self（用户自认）。 */
+    public void setConfirmedBy(UUID ownerId, UUID termId, String by) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "update app.terms set confirmed_by = ? where id = ? and owner_id = ?",
+                by, termId, ownerId));
+    }
+
     /** 挂起：必须带理由（M13）。 */
     public boolean park(UUID ownerId, UUID termId, String reason) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(

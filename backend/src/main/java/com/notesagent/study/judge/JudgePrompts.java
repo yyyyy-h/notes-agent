@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 public class JudgePrompts {
 
     public static final int VERSION = 1;
+    public static final int RUBRIC_VERSION = 2;
     public static final String KEY_SYSTEM = "judge-system";
     public static final String KEY_RUBRIC = "judge-rubric";
 
@@ -28,7 +29,7 @@ public class JudgePrompts {
         registry.register(new PromptRegistry.PromptTemplate(
                 KEY_SYSTEM, VERSION, read("prompts/judge-system-v1.md"), Set.of()));
         registry.register(new PromptRegistry.PromptTemplate(
-                KEY_RUBRIC, VERSION, read("prompts/judge-rubric-v1.md"), Set.of()));
+                KEY_RUBRIC, RUBRIC_VERSION, read("prompts/judge-rubric-v2.md"), Set.of()));
     }
 
     public PromptRegistry.PromptTemplate system() {
@@ -36,7 +37,7 @@ public class JudgePrompts {
     }
 
     public PromptRegistry.PromptTemplate rubric() {
-        return registry.get(KEY_RUBRIC, VERSION);
+        return registry.get(KEY_RUBRIC, RUBRIC_VERSION);
     }
 
     private static String read(String resource) {

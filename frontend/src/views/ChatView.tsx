@@ -9,6 +9,7 @@ import {
   proposeGoal,
   restate,
   retryBlocked,
+  selfConfirm,
   startSession,
   teachStream,
   type Plan,
@@ -225,6 +226,23 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
     setFinished(true);
   }
 
+  /** 自认掌握（R27）：判定未过时你说了算，但证据标记为 self。 */
+  async function doSelfConfirm() {
+    if (session?.currentTermId === undefined) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await selfConfirm(session.currentTermId);
+      say('system', '已标记为掌握（自认，无判定证据）。', 'ok');
+      await refresh(session.sessionId);
+    } catch (cause) {
+      say('system', `自认掌握失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function send() {
     const text = input.trim();
     if (text === '' || busy) {
@@ -413,6 +431,33 @@ export default function ChatView({ onOpenTerms }: { onOpenTerms: () => void }) {
           </div>
         )}
         <div ref={bottomRef} />
+      </div>
+
+      <div className="quick-actions">
+        {status === 'explained' && (
+          <button className="chip" disabled={busy} onClick={() => void doSelfConfirm()}>
+            我确实懂了（自认掌握）
+          </button>
+        )}
+        {status === 'judging' && (
+          <button
+            className="chip"
+            disabled={busy || recitationId === null}
+            onClick={() => setInput('会了')}
+          >
+            判定已通过 → 回「会了」确认
+          </button>
+        )}
+        {status === 'blocked' && (
+          <button className="chip" disabled={busy} onClick={() => void doSelfConfirm()}>
+            我确实懂了（自认掌握）
+          </button>
+        )}
+        {(status === 'queued' || status === 'explained') && (
+          <button className="chip" disabled={busy} onClick={() => setFinished(true)}>
+            先不学了
+          </button>
+        )}
       </div>
 
       <div className="chat-input">

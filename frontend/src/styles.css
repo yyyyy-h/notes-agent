@@ -697,3 +697,14 @@ button.ghost {
   gap: 8px;
   margin-top: 4px;
 }
+
+.quick-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 0 0;
+}
+
+.quick-actions .chip {
+  background: var(--surface);
+}

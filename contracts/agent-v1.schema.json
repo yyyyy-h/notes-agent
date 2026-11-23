@@ -260,8 +260,7 @@
             "type": "string",
             "enum": [
               "M1",
-              "M2",
-              "M3"
+              "M2"
             ]
           }
         },
@@ -270,6 +269,7 @@
           "items": {
             "type": "string",
             "enum": [
+              "M3",
               "B1",
               "B2"
             ]
@@ -444,11 +444,17 @@
     "plan_proposal": {
       "type": "object",
       "required": [
+        "goal",
         "nodes",
         "edges",
         "order"
       ],
       "properties": {
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
         "nodes": {
           "type": "array",
           "maxItems": 6,

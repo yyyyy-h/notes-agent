@@ -263,4 +263,35 @@ class StateMachineTest {
         String s2 = startSession(token, t);
         assertThat(s2).isEqualTo(s1);
     }
+
+    @Test
+    @DisplayName("判定不通过也能自认掌握，但证据标记为 self（R27）")
+    void selfConfirmBypassesJudgementButIsMarked() throws Exception {
+        String token = login();
+        String t = term(token, "自认_sm");
+        enqueue(token, t);
+        explain(token, t);
+
+        // 没有提交复述，直接自认
+        mvc.perform(post("/api/terms/" + t + "/self-confirm")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("confirmed"));
+
+        // 再来一次是幂等的，不报错也不改证据
+        mvc.perform(post("/api/terms/" + t + "/self-confirm")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("未讲解的术语不能自认掌握")
+    void selfConfirmRequiresExplained() throws Exception {
+        String token = login();
+        String t = term(token, "自认_sm2");
+        mvc.perform(post("/api/terms/" + t + "/self-confirm")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_TRANSITION"));
+    }
 }

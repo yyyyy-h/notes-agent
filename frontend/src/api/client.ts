@@ -237,6 +237,10 @@ export const confirmMastery = (termId: string, recitationId: string) =>
     body: JSON.stringify({ recitationId }),
   });
 
+/** 自认掌握：判定未通过时，用户宣布自己会了（证据标记 self）。 */
+export const selfConfirm = (termId: string) =>
+  api<StudyResult>(`/api/terms/${termId}/self-confirm`, { method: 'POST' });
+
 export const retryBlocked = (termId: string) =>
   api<StudyResult>(`/api/terms/${termId}/retry`, { method: 'POST' });
 

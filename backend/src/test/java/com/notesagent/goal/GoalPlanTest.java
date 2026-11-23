@@ -91,6 +91,7 @@ class GoalPlanTest {
 
     private static PlanPort.Plan goodPlan(String goal) {
         return new PlanPort.Plan(
+                goal,
                 List.of(new PlanPort.Node("进程", "unknown", "线程依附进程"),
                         new PlanPort.Node(goal, "unknown", "目标")),
                 List.of(new PlanPort.Edge("进程", goal, "prerequisite", "先懂进程")),
@@ -100,12 +101,12 @@ class GoalPlanTest {
 
     private static String planJson(String goal) {
         return """
-                {"goal":"%s","plan":{"nodes":[
+                {"goal":"%s","plan":{"goal":"%s","nodes":[
                   {"name":"进程","status":"unknown","why":"线程依附进程"},
                   {"name":"%s","status":"unknown","why":"目标"}],
                  "edges":[{"from":"进程","to":"%s","type":"prerequisite","why":"先懂进程"}],
                  "order":["进程","%s"],"rationale":"线程是进程内部执行单元"}}
-                """.formatted(goal, goal, goal, goal);
+                """.formatted(goal, goal, goal, goal, goal);
     }
 
     @Test
@@ -151,7 +152,7 @@ class GoalPlanTest {
         String token = login();
         stub.next = goodPlan("线程");
         String body = """
-                {"goal":"线程","plan":{"nodes":[
+                {"goal":"线程","plan":{"goal":"线程","nodes":[
                   {"name":"进程","status":"unknown"},{"name":"线程","status":"unknown"}],
                  "edges":[{"from":"进程","to":"线程","type":"prerequisite"},
                           {"from":"线程","to":"进程","type":"prerequisite"}],
@@ -169,7 +170,7 @@ class GoalPlanTest {
         String token = login();
         stub.next = goodPlan("线程");
         String body = """
-                {"goal":"线程","plan":{"nodes":[
+                {"goal":"线程","plan":{"goal":"线程","nodes":[
                   {"name":"进程","status":"unknown"},{"name":"线程","status":"unknown"}],
                  "edges":[{"from":"进程","to":"线程","type":"used_for"}],
                  "order":["进程","线程"]}}
@@ -186,7 +187,7 @@ class GoalPlanTest {
         String token = login();
         stub.next = goodPlan("线程");
         String body = """
-                {"goal":"线程","plan":{"nodes":[
+                {"goal":"线程","plan":{"goal":"线程","nodes":[
                   {"name":"进程","status":"unknown"},{"name":"线程","status":"unknown"}],
                  "edges":[{"from":"进程","to":"线程","type":"prerequisite"}],
                  "order":["线程","进程"]}}
@@ -203,7 +204,7 @@ class GoalPlanTest {
         String token = login();
         stub.next = goodPlan("线程");
         String body = """
-                {"goal":"协程","plan":{"nodes":[
+                {"goal":"随便说点什么","plan":{"goal":"不存在的术语","nodes":[
                   {"name":"进程","status":"unknown"},{"name":"线程","status":"unknown"}],
                  "edges":[{"from":"进程","to":"线程","type":"prerequisite"}],
                  "order":["进程","线程"]}}

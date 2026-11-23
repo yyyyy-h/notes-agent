@@ -2,6 +2,7 @@
   "request_id": "c1a2b3d4-1111-2222-3333-444455556666",
   "status": "ok",
   "payload": {
+    "goal": "线程",
     "nodes": [
       {
         "name": "进程",

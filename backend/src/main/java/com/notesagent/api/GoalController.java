@@ -24,6 +24,7 @@ public class GoalController {
     }
 
     public record PlanBody(
+            String goal,
             List<NodeBody> nodes,
             List<EdgeBody> edges,
             List<String> order,
@@ -57,6 +58,7 @@ public class GoalController {
     public Map<String, Object> apply(@jakarta.validation.Valid @RequestBody ApplyRequest request) {
         PlanBody body = request.plan();
         PlanPort.Plan plan = new PlanPort.Plan(
+                body.goal() == null || body.goal().isBlank() ? request.goal() : body.goal(),
                 body.nodes() == null ? List.of() : body.nodes().stream()
                         .map(n -> new PlanPort.Node(n.name(), n.status() == null ? "unknown" : n.status(), n.why()))
                         .toList(),
@@ -70,6 +72,7 @@ public class GoalController {
 
     private Map<String, Object> toJson(PlanPort.Plan plan) {
         return Map.of(
+                "goal", plan.goal() == null ? "" : plan.goal(),
                 "nodes", plan.nodes().stream()
                         .map(n -> Map.of("name", n.name(), "status", n.status(),
                                 "why", n.why() == null ? "" : n.why()))

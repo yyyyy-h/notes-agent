@@ -162,6 +162,7 @@ def test_request_id_is_echoed(role: str) -> None:
 
 GOOD_PLAN = json.dumps(
     {
+        "goal": "线程",
         "nodes": [
             {"name": "进程", "status": "unknown", "why": "线程依附进程存在"},
             {"name": "线程", "status": "unknown", "why": "本次目标"},
@@ -187,7 +188,7 @@ def test_plan_ok() -> None:
     assert [n.name for n in resp.payload.nodes] == ["进程", "线程"]
     assert resp.payload.order == ["进程", "线程"]
     assert resp.trace is not None
-    assert resp.trace.prompt_version == "plan-system-v2"
+    assert resp.trace.prompt_version == "plan-system-v3"
 
 
 def test_plan_rejects_unknown_edge_type() -> None:

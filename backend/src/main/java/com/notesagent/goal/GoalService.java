@@ -50,11 +50,11 @@ public class GoalService {
         this.intake = intake;
     }
 
-    /** 提议一条学习路径（不落库）。 */
+    /** 提议一条学习路径（不落库）。goalText 可以是自然语言，规范名由模型给出。 */
     public PlanPort.Plan propose(String goalText) {
         UUID ownerId = TenantContext.require();
-        String goal = goalText == null ? "" : goalText.trim();
-        if (goal.isEmpty()) {
+        String raw = goalText == null ? "" : goalText.trim();
+        if (raw.isEmpty()) {
             throw new ApiException(400, "GOAL_REQUIRED", "请给出你想学的知识点");
         }
 
@@ -79,8 +79,8 @@ public class GoalService {
             }
         }
 
-        PlanPort.Plan plan = planPort.propose(ownerId, goal, existing, existingEdges);
-        validate(plan, goal, existing);
+        PlanPort.Plan plan = planPort.propose(ownerId, raw, existing, existingEdges);
+        validate(plan);
         return plan;
     }
 
@@ -91,14 +91,17 @@ public class GoalService {
      */
     public Map<String, Object> apply(String goalText, PlanPort.Plan plan) {
         UUID ownerId = TenantContext.require();
-        String goal = goalText == null ? "" : goalText.trim();
+        // 规范目标以模型给出的 goal 为准；原话只用于兜底
+        String goal = plan.goal() == null || plan.goal().isBlank()
+                ? (goalText == null ? "" : goalText.trim())
+                : plan.goal().trim();
 
         List<PlanPort.TermRef> existing = new ArrayList<>();
         for (Term t : terms.list(ownerId, 200)) {
             t.names().stream().filter(Term.Name::canonical).findFirst()
                     .ifPresent(n -> existing.add(new PlanPort.TermRef(n.display(), t.status())));
         }
-        validate(plan, goal, existing);
+        validate(plan);
 
         Map<String, UUID> ids = new LinkedHashMap<>();
         int created = 0;
@@ -145,7 +148,7 @@ public class GoalService {
 
     // ---------- 校验 ----------
 
-    private void validate(PlanPort.Plan plan, String goal, List<PlanPort.TermRef> existing) {
+    private void validate(PlanPort.Plan plan) {
         if (plan == null || plan.nodes() == null || plan.nodes().isEmpty()) {
             throw new ApiException(422, "PLAN_EMPTY", "规划结果为空");
         }
@@ -167,10 +170,10 @@ public class GoalService {
                 throw new ApiException(422, "PLAN_DUPLICATE_NODE", "节点重复：" + node.name());
             }
         }
-        String goalKey = TermNameNormalizer.key(goal);
-        if (!goalKey.isEmpty() && !names.contains(goalKey)) {
+        String goalKey = TermNameNormalizer.key(plan.goal() == null ? "" : plan.goal());
+        if (goalKey.isEmpty() || !names.contains(goalKey)) {
             throw new ApiException(422, "PLAN_MISSING_GOAL",
-                    "路径里必须包含目标节点「" + goal + "」");
+                    "路径里必须包含目标节点「" + (plan.goal() == null ? "" : plan.goal()) + "」");
         }
 
         Map<String, Set<String>> adjacency = new HashMap<>();
