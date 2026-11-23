@@ -109,6 +109,7 @@ describe('App（聊天式）', () => {
       ['POST', '/api/goals/propose', {
         goal: '幂等',
         plan: {
+          goal: '幂等',
           nodes: [
             { name: '重试', status: 'unknown', why: '幂等用来兜住重试' },
             { name: '幂等', status: 'unknown', why: '本次目标' },
@@ -135,7 +136,8 @@ describe('App（聊天式）', () => {
 
     // ① 先出路径卡，等你点头
     expect(await screen.findByText(/为了学会「幂等」/)).toBeInTheDocument();
-    expect(screen.getByText('重试')).toBeInTheDocument();
+    // 路径图（SVG）+ 顺序列表里都会出现节点名
+    expect(screen.getAllByText('重试').length).toBeGreaterThan(0);
 
     // ② 点头后才落库并开始讲解
     fireEvent.click(screen.getByRole('button', { name: /就这样/ }));
@@ -153,7 +155,7 @@ describe('App（聊天式）', () => {
     const fetchMock = mockFetch([
       ['POST', '/api/goals/propose', {
         goal: '幂等',
-        plan: { nodes: [{ name: '幂等', status: 'unknown', why: '目标' }], edges: [], order: ['幂等'], rationale: '' },
+        plan: { goal: '幂等', nodes: [{ name: '幂等', status: 'unknown', why: '目标' }], edges: [], order: ['幂等'], rationale: '' },
       }],
     ]);
 
@@ -181,7 +183,13 @@ describe('App（聊天式）', () => {
         ],
         total: 2,
       }],
+      ['GET', '/api/conversations/c1', {
+        id: 'c1', title: '线程学习', currentSessionId: null, lastRecitationId: null,
+      }],
       ['GET', '/api/conversations/c1/messages', { items: [], total: 0 }],
+      ['GET', '/api/conversations/c2', {
+        id: 'c2', title: '求导是什么', currentSessionId: null, lastRecitationId: null,
+      }],
       ['GET', '/api/conversations/c2/messages', {
         items: [
           { id: 'm1', role: 'you', content: '求导是什么', meta: null, createdAt: '' },

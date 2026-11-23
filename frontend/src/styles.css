@@ -835,3 +835,130 @@ button.ghost {
     font-size: 18px;
   }
 }
+
+/* ---------- 布局修复：长内容不再撑破、挤出侧栏 ---------- */
+
+.shell {
+  width: 100%;
+  max-width: 100vw;
+  overflow: hidden;
+}
+
+.main-pane {
+  min-width: 0;
+}
+
+.chat-page {
+  width: 100%;
+  min-width: 0;
+}
+
+.chat-scroll {
+  min-width: 0;
+}
+
+.msg,
+.msg-body {
+  min-width: 0;
+}
+
+.msg-body {
+  overflow-wrap: anywhere;
+}
+
+.plan-why {
+  word-break: break-word;
+}
+
+/* ---------- 讲解的 markdown 排版 ---------- */
+
+.md > *:first-child {
+  margin-top: 0;
+}
+
+.md > *:last-child {
+  margin-bottom: 0;
+}
+
+.md .md-h {
+  font-weight: 700;
+  margin: 14px 0 6px;
+  font-size: 15px;
+}
+
+.md .md-h1,
+.md .md-h2 {
+  font-size: 16px;
+}
+
+.md .md-p {
+  margin: 6px 0;
+  line-height: 1.75;
+}
+
+.md .md-ul,
+.md .md-ol {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.md .md-ul li,
+.md .md-ol li {
+  margin: 3px 0;
+}
+
+.md code {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 13px;
+}
+
+.md .md-table {
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 13px;
+  width: 100%;
+}
+
+.md .md-table th,
+.md .md-table td {
+  border: 1px solid var(--border);
+  padding: 6px 9px;
+  text-align: left;
+}
+
+.md .md-table th {
+  background: var(--surface-2);
+}
+
+/* ---------- 路径图 ---------- */
+
+.plan-graph {
+  width: 100%;
+  max-width: 520px;
+  height: auto;
+  color: var(--muted);
+  margin: 4px 0 8px;
+}
+
+.plan-node {
+  fill: var(--surface-2);
+  stroke: var(--border);
+}
+
+.plan-node-goal {
+  fill: var(--accent-weak);
+  stroke: var(--accent);
+}
+
+.plan-node-label {
+  font-size: 12px;
+  fill: var(--text);
+}
+
+.plan-edge-label {
+  font-size: 10px;
+  fill: var(--muted);
+}

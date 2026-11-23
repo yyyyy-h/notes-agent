@@ -87,7 +87,7 @@ public class ExplanationProposer {
         this.terms = terms;
         this.assembler = assembler;
         this.trace = trace;
-        this.systemPrompt = read("prompts/proposer-system-v1.md");
+        this.systemPrompt = read("prompts/proposer-system-v2.md");
     }
 
     /**
@@ -110,7 +110,7 @@ public class ExplanationProposer {
 
             List<OutputContract.ContractViolation> violations = contract.validate(completion.text());
             trace.record(new TraceRecorder.InvocationTrace(
-                    trace.nextId(), "proposer", "proposer-system", 1, completion.model(),
+                    trace.nextId(), "proposer", "proposer-system", 2, completion.model(),
                     System.currentTimeMillis() - started, completion.tokensIn(),
                     completion.tokensOut(), attempt, 0,
                     List.of(Zone.Z0_SYSTEM_RULES.name(), Zone.Z2_FACTS.name()), !violations.isEmpty()));
@@ -143,7 +143,7 @@ public class ExplanationProposer {
             throw new IllegalStateException("教学模型不可用：" + e.getMessage(), e);
         }
         trace.record(new TraceRecorder.InvocationTrace(
-                trace.nextId(), "proposer", "proposer-system", 1, props.getModel(),
+                trace.nextId(), "proposer", "proposer-system", 2, props.getModel(),
                 System.currentTimeMillis() - started, 0, 0, 0, 0,
                 List.of(Zone.Z0_SYSTEM_RULES.name(), Zone.Z2_FACTS.name()), false));
         return raw.toString();

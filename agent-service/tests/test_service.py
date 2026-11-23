@@ -146,7 +146,7 @@ def test_health_endpoint() -> None:
     client = TestClient(app)
     body = client.get("/v1/health").json()
     assert body["status"] == "UP"
-    assert body["prompts"]["proposer"] == "proposer-system-v1"
+    assert body["prompts"]["proposer"] == "proposer-system-v2"
 
 
 @pytest.mark.parametrize("role", ["proposer", "judge"])

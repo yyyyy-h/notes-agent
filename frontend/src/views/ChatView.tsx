@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   appendMessage,
   applyGoal,
+  getConversation,
   listMessages,
+  patchStudyState,
   confirmMastery,
   enqueueTerm,
   getSession,
@@ -19,6 +21,8 @@ import {
   type StoredMessage,
   type Term,
 } from '../api/client';
+import Markdown from '../components/Markdown';
+import PlanGraph from '../components/PlanGraph';
 
 type Msg =
   | { id: number; kind: 'agent'; text: string; meta?: string; streaming?: boolean }
@@ -134,6 +138,22 @@ export default function ChatView({
         }
         seq.current = n;
         setMsgs(restored);
+
+        // 恢复该对话的学习进度：切走再切回来，按钮与状态都在。
+        // 失败不影响已恢复的消息（只有恢复进度失败，不该清空聊天）。
+        try {
+          const detail = await getConversation(conversationId);
+          if (detail.currentSessionId !== null) {
+            await refresh(detail.currentSessionId);
+            setFinished(false);
+          }
+          if (detail.lastRecitationId !== null) {
+            setRecitationId(detail.lastRecitationId);
+            sessionStorage.setItem(RECITATION_KEY, detail.lastRecitationId);
+          }
+        } catch {
+          // 进度恢复失败：保持消息，按钮可能不显示，重新说一句即可
+        }
       } catch {
         setMsgs([]);
       }
@@ -292,6 +312,9 @@ export default function ChatView({
         'ok',
       );
       const started = await startSession(applied.goalTermId);
+      if (conversationId !== null) {
+        await patchStudyState(conversationId, { sessionId: started.sessionId });
+      }
       setFinished(false);
       await enterCurrent(started.sessionId);
     } catch (cause) {
@@ -346,6 +369,9 @@ export default function ChatView({
         if (result.recitationId !== undefined) {
           setRecitationId(result.recitationId);
           sessionStorage.setItem(RECITATION_KEY, result.recitationId);
+          if (conversationId !== null) {
+            void patchStudyState(conversationId, { recitationId: result.recitationId });
+          }
         }
         if (result.status === 'judging') {
           say('system', '判定通过。觉得讲清楚了，就回一句「会了」确认掌握。', 'ok');
@@ -445,6 +471,7 @@ export default function ChatView({
                 <div className="avatar">A</div>
                 <div className="msg-body plan-card">
                   <div className="plan-head">为了学会「{m.goal}」，建议按这个顺序：</div>
+                  <PlanGraph plan={m.plan} />
                   <ol className="plan-order">
                     {m.plan.order.map((name, i) => {
                       const node = m.plan.nodes.find((n) => n.name === name);
@@ -494,7 +521,13 @@ export default function ChatView({
                 <div className="avatar">{m.kind === 'agent' ? 'A' : '你'}</div>
               )}
               <div className={`msg-body ${m.kind === 'system' && m.tone !== undefined ? `tone-${m.tone}` : ''}`}>
-                {m.kind === 'system' ? <div className="msg-system">{m.text}</div> : m.text}
+                {m.kind === 'system' ? (
+                  <div className="msg-system">{m.text}</div>
+                ) : m.kind === 'agent' ? (
+                  <Markdown text={m.text} />
+                ) : (
+                  m.text
+                )}
                 {m.kind === 'agent' && m.streaming === true && <span className="caret" />}
                 {m.kind === 'agent' && m.meta !== undefined && (
                   <div className="msg-meta">{m.meta}</div>

@@ -249,6 +249,7 @@ export const retryBlocked = (termId: string) =>
 export type PlanNode = { name: string; status: string; why: string };
 export type PlanEdge = { from: string; to: string; type: string; why: string };
 export type Plan = {
+  goal: string;
   nodes: PlanNode[];
   edges: PlanEdge[];
   order: string[];
@@ -306,6 +307,25 @@ export const listMessages = (conversationId: string) =>
   api<{ items: StoredMessage[]; total: number }>(
     `/api/conversations/${conversationId}/messages`,
   );
+
+export type ConversationDetail = {
+  id: string;
+  title: string;
+  currentSessionId: string | null;
+  lastRecitationId: string | null;
+};
+
+export const getConversation = (id: string) =>
+  api<ConversationDetail>(`/api/conversations/${id}`);
+
+export const patchStudyState = (
+  id: string,
+  state: { sessionId?: string; recitationId?: string },
+) =>
+  api<ConversationDetail>(`/api/conversations/${id}/study-state`, {
+    method: 'PATCH',
+    body: JSON.stringify(state),
+  });
 
 export const appendMessage = (
   conversationId: string,

@@ -1,0 +1,149 @@
+import type { ReactNode } from 'react';
+
+/**
+ * 极简 Markdown 渲染（无依赖）。
+ *
+ * 只支持讲解里实际会用到的东西：小标题、列表、粗体、行内代码、表格、段落。
+ * 对**不完整输入**是容忍的（流式输出时可能只有半个列表），不会抛错。
+ */
+function inline(text: string, prefix: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let i = 0;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) {
+      out.push(text.slice(last, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**')) {
+      out.push(<strong key={`${prefix}-b${i++}`}>{token.slice(2, -2)}</strong>);
+    } else {
+      out.push(<code key={`${prefix}-c${i++}`}>{token.slice(1, -1)}</code>);
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) {
+    out.push(text.slice(last));
+  }
+  return out;
+}
+
+const HEADING = /^#{1,4}\s+/;
+const BULLET = /^\s*[-*]\s+/;
+const ORDERED = /^\s*\d+[.)]\s+/;
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const TABLE_SEP = /^\s*\|[\s:|-]+\|\s*$/;
+
+export default function Markdown({ text }: { text: string }) {
+  const lines = text.split('\n');
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    if (line.trim() === '') {
+      i += 1;
+      continue;
+    }
+
+    if (HEADING.test(line)) {
+      const level = (line.match(/^#+/) ?? ['#'])[0].length;
+      const content = line.replace(HEADING, '');
+      blocks.push(
+        <p key={key++} className={`md-h md-h${level}`}>
+          {inline(content, `h${key}`)}
+        </p>,
+      );
+      i += 1;
+      continue;
+    }
+
+    if (BULLET.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && BULLET.test(lines[i])) {
+        items.push(lines[i].replace(BULLET, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={key++} className="md-ul">
+          {items.map((t, j) => (
+            <li key={j}>{inline(t, `ul${key}-${j}`)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    if (ORDERED.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && ORDERED.test(lines[i])) {
+        items.push(lines[i].replace(ORDERED, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ol key={key++} className="md-ol">
+          {items.map((t, j) => (
+            <li key={j}>{inline(t, `ol${key}-${j}`)}</li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    if (TABLE_ROW.test(line) && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1])) {
+      const header = line.split('|').slice(1, -1).map((s) => s.trim());
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && TABLE_ROW.test(lines[i])) {
+        rows.push(lines[i].split('|').slice(1, -1).map((s) => s.trim()));
+        i += 1;
+      }
+      blocks.push(
+        <table key={key++} className="md-table">
+          <thead>
+            <tr>
+              {header.map((h, j) => (
+                <th key={j}>{inline(h, `th${key}-${j}`)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, ri) => (
+              <tr key={ri}>
+                {row.map((cell, ci) => (
+                  <td key={ci}>{inline(cell, `td${key}-${ri}-${ci}`)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>,
+      );
+      continue;
+    }
+
+    const para: string[] = [line];
+    i += 1;
+    while (
+      i < lines.length
+      && lines[i].trim() !== ''
+      && !HEADING.test(lines[i])
+      && !BULLET.test(lines[i])
+      && !ORDERED.test(lines[i])
+      && !TABLE_ROW.test(lines[i])
+    ) {
+      para.push(lines[i]);
+      i += 1;
+    }
+    blocks.push(
+      <p key={key++} className="md-p">
+        {inline(para.join('\n'), `p${key}`)}
+      </p>,
+    );
+  }
+
+  return <div className="md">{blocks}</div>;
+}

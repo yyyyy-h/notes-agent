@@ -30,6 +30,9 @@ public class ConversationController {
             Map<String, Object> meta) {
     }
 
+    public record StudyStateRequest(String sessionId, String recitationId) {
+    }
+
     public record RenameRequest(@NotBlank @Size(max = 40) String title) {
     }
 
@@ -48,6 +51,21 @@ public class ConversationController {
     @PostMapping
     public Map<String, Object> create(@RequestBody(required = false) CreateRequest request) {
         return conversations.create(request == null ? null : request.title());
+    }
+
+    @GetMapping("/{id}")
+    public Map<String, Object> detail(@PathVariable UUID id) {
+        return conversations.detail(id);
+    }
+
+    @PatchMapping("/{id}/study-state")
+    public Map<String, Object> studyState(@PathVariable UUID id,
+                                          @RequestBody StudyStateRequest request) {
+        UUID sessionId = request.sessionId() == null || request.sessionId().isBlank()
+                ? null : UUID.fromString(request.sessionId());
+        UUID recitationId = request.recitationId() == null || request.recitationId().isBlank()
+                ? null : UUID.fromString(request.recitationId());
+        return conversations.updateStudyState(id, sessionId, recitationId);
     }
 
     @GetMapping("/{id}/messages")

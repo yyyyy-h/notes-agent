@@ -48,6 +48,31 @@ public class ConversationService {
         return Map.of("items", items, "total", items.size());
     }
 
+    /** 对话详情（含学习状态），切回对话时用它恢复进度。 */
+    public Map<String, Object> detail(UUID conversationId) {
+        UUID ownerId = TenantContext.require();
+        String title = repo.title(ownerId, conversationId)
+                .orElseThrow(() -> new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在"));
+        var state = repo.studyState(ownerId, conversationId).orElse(
+                new ConversationRepository.StudyState(null, null));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", conversationId.toString());
+        body.put("title", title);
+        body.put("currentSessionId", state.sessionId() == null ? null : state.sessionId().toString());
+        body.put("lastRecitationId",
+                state.recitationId() == null ? null : state.recitationId().toString());
+        return body;
+    }
+
+    /** 更新对话级学习状态（只覆盖传入的字段）。 */
+    public Map<String, Object> updateStudyState(UUID conversationId, UUID sessionId, UUID recitationId) {
+        UUID ownerId = TenantContext.require();
+        repo.title(ownerId, conversationId)
+                .orElseThrow(() -> new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在"));
+        repo.setStudyState(ownerId, conversationId, sessionId, recitationId);
+        return detail(conversationId);
+    }
+
     public Map<String, Object> messages(UUID conversationId) {
         UUID ownerId = TenantContext.require();
         repo.title(ownerId, conversationId)

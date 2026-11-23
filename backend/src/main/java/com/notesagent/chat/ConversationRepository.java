@@ -75,6 +75,34 @@ public class ConversationRepository {
         });
     }
 
+    public record StudyState(UUID sessionId, UUID recitationId) {
+    }
+
+    public java.util.Optional<StudyState> studyState(UUID ownerId, UUID conversationId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                        "select current_session_id, last_recitation_id from app.conversations "
+                                + "where id = ? and owner_id = ?",
+                        (rs, i) -> new StudyState(
+                                rs.getObject("current_session_id", UUID.class),
+                                rs.getObject("last_recitation_id", UUID.class)),
+                        conversationId, ownerId)
+                .stream().findFirst());
+    }
+
+    public void setStudyState(UUID ownerId, UUID conversationId, UUID sessionId, UUID recitationId) {
+        tenantJdbc.inTenant(ownerId, jdbc -> {
+            if (sessionId != null) {
+                jdbc.update("update app.conversations set current_session_id = ?, updated_at = now() "
+                        + "where id = ? and owner_id = ?", sessionId, conversationId, ownerId);
+            }
+            if (recitationId != null) {
+                jdbc.update("update app.conversations set last_recitation_id = ?, updated_at = now() "
+                        + "where id = ? and owner_id = ?", recitationId, conversationId, ownerId);
+            }
+            return null;
+        });
+    }
+
     public List<Message> messages(UUID ownerId, UUID conversationId, int limit) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
                 "select id, role, content, meta::text as meta, created_at "
