@@ -50,7 +50,7 @@
 |---|---|
 | 0 需求澄清与范围冻结 | ✅ 已冻结 v1.1 |
 | 1 架构提案 | 🟢 1A/1B 已批准；1C/1D/1E 已按推荐批准；仅剩 C1/C2（是否启动阶段 2、是否装 JDK 21） |
-| 2 工程脚手架 | 🟡 进行中：空壳可构建可启动 ✅；PG + Flyway + 三角色 + Testcontainers ✅；Harness 六块骨架 + ArchUnit + GitHub Actions CI ✅；待做：前端骨架 |
+| 2 工程脚手架 | ✅ 完成：后端空壳 + PG/Flyway/三角色/Testcontainers + Harness 六块骨架 + ArchUnit + 前端 React 空壳 + 双 job CI |
 | 3 核心领域实现 | ⏸ 未开始（11 个切片，切片 0 = 认证与租户隔离） |
 | 4 上线准备 | ⏸ 未开始 |
 
@@ -58,26 +58,26 @@
 
 ## 本地跑起来
 
-**依赖**：JDK 21（`~/.jdks/jdk-21.0.13.1`，可用 `JAVA_HOME_21` 覆盖）、Maven 3.9+、Docker（含 Compose）、bash。
+**依赖**：JDK 21（`~/.jdks/jdk-21.0.13.1`，可用 `JAVA_HOME_21` 覆盖）、Maven 3.9+、Node 20.19+/22.12+（本机 24）、Docker（含 Compose）、bash。
 
 ```bash
 # 1) 起数据库（首次会创建 app_business / app_migrator / app_ops 三个角色）
 docker compose up -d db
 
-# 2) 一键门禁：编译 + 单测 + Testcontainers 集成测试 + 打包
-bash scripts/verify.sh
+# 2) 门禁
+bash scripts/verify.sh            # 后端：编译 + 单测 + Testcontainers 集成测试 + 打包
+bash scripts/verify-frontend.sh   # 前端：类型检查 + 单测 + 构建
 
-# 3) 启动
+# 3) 起后端
 JAVA_HOME=~/.jdks/jdk-21.0.13.1 \
   java -jar backend/target/notes-agent-backend-0.1.0-SNAPSHOT.jar --server.port=8080
 
-# 4) 验证（Flyway 会在启动时自动迁移）
-curl http://127.0.0.1:8080/api/health
-# {"status":"UP","service":"notes-agent","apiVersion":"v1"}
+# 4) 起前端（另一个终端）
+cd frontend && npm run dev        # http://localhost:5173 ，/api 已代理到 8080
 ```
 
-**当前能力边界**：健康检查端点；PG 连接与迁移；三个数据库角色（含 RLS 属性）。
-**还没有**：任何业务表、业务接口、模型调用。
+**当前能力边界**：健康检查端点、PG 连接与迁移、三个数据库角色、Harness 六块骨架、一个只显示后端状态的页面。
+**还没有**：任何业务表、业务接口、模型调用、教学状态机。
 
 ## 协作约定
 

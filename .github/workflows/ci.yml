@@ -6,9 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
-# 与本地 scripts/verify.sh 等价：同一个 Maven 生命周期，不搞两套标准
+# 与本地脚本等价：后端 scripts/verify.sh、前端 scripts/verify-frontend.sh
+# 两边都只调同一套工具链，不搞两套标准。
 jobs:
-  verify:
+  backend:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -37,3 +38,34 @@ jobs:
           path: backend/target/surefire-reports/
           if-no-files-found: ignore
           retention-days: 7
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: 类型检查
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: 单元测试
+        working-directory: frontend
+        run: npm run test
+
+      - name: 构建
+        working-directory: frontend
+        run: npm run build
