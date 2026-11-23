@@ -1,0 +1,245 @@
+package com.notesagent.goal;
+
+import com.notesagent.api.ApiException;
+import com.notesagent.terms.EdgeRepository;
+import com.notesagent.terms.Term;
+import com.notesagent.terms.TermIntakeService;
+import com.notesagent.terms.TermNameNormalizer;
+import com.notesagent.terms.TermRepository;
+import com.notesagent.tenant.TenantContext;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+
+/**
+ * 目标分解（Goal Decomposition）——本产品的核心体验。
+ *
+ * <p>两步走，**中间必须经过用户点头**：
+ * <ol>
+ *   <li>{@link #propose}：Agent 提议路径，<b>不落库</b>，只返回给前端展示；</li>
+ *   <li>{@link #apply}：用户确认后，内核**重新校验**再建节点、建边、入队。</li>
+ * </ol>
+ *
+ * <p>为什么 apply 要重新校验：提议是外部输入（模型产出），不能信任；
+ * 只有内核的校验才是有效的。
+ */
+@Service
+public class GoalService {
+
+    private static final Set<String> ALLOWED_EDGE_TYPES =
+            Set.of("prerequisite", "part_of", "derived_from");
+    private static final int MAX_NODES = 6;
+    private static final int MAX_EDGES = 10;
+
+    private final PlanPort planPort;
+    private final TermRepository terms;
+    private final EdgeRepository edges;
+    private final TermIntakeService intake;
+
+    public GoalService(PlanPort planPort, TermRepository terms, EdgeRepository edges,
+                       TermIntakeService intake) {
+        this.planPort = planPort;
+        this.terms = terms;
+        this.edges = edges;
+        this.intake = intake;
+    }
+
+    /** 提议一条学习路径（不落库）。 */
+    public PlanPort.Plan propose(String goalText) {
+        UUID ownerId = TenantContext.require();
+        String goal = goalText == null ? "" : goalText.trim();
+        if (goal.isEmpty()) {
+            throw new ApiException(400, "GOAL_REQUIRED", "请给出你想学的知识点");
+        }
+
+        List<PlanPort.TermRef> existing = new ArrayList<>();
+        for (Term t : terms.list(ownerId, 200)) {
+            String display = t.names().stream()
+                    .filter(Term.Name::canonical)
+                    .map(Term.Name::display)
+                    .findFirst()
+                    .orElse(null);
+            if (display != null) {
+                existing.add(new PlanPort.TermRef(display, t.status()));
+            }
+        }
+
+        List<PlanPort.EdgeRef> existingEdges = new ArrayList<>();
+        for (EdgeRepository.EdgeRow row : edges.listActiveByLayer(ownerId, "plan")) {
+            String from = displayOf(ownerId, row.from());
+            String to = displayOf(ownerId, row.to());
+            if (from != null && to != null) {
+                existingEdges.add(new PlanPort.EdgeRef(from, to, row.typeCode()));
+            }
+        }
+
+        PlanPort.Plan plan = planPort.propose(ownerId, goal, existing, existingEdges);
+        validate(plan, goal, existing);
+        return plan;
+    }
+
+    /**
+     * 用户点头后落库：建节点、建计划边、自动入队。
+     *
+     * <p>**重新校验**：不信任前端回传的提案。
+     */
+    public Map<String, Object> apply(String goalText, PlanPort.Plan plan) {
+        UUID ownerId = TenantContext.require();
+        String goal = goalText == null ? "" : goalText.trim();
+
+        List<PlanPort.TermRef> existing = new ArrayList<>();
+        for (Term t : terms.list(ownerId, 200)) {
+            t.names().stream().filter(Term.Name::canonical).findFirst()
+                    .ifPresent(n -> existing.add(new PlanPort.TermRef(n.display(), t.status())));
+        }
+        validate(plan, goal, existing);
+
+        Map<String, UUID> ids = new LinkedHashMap<>();
+        int created = 0;
+        for (PlanPort.Node node : plan.nodes()) {
+            String key = TermNameNormalizer.key(node.name());
+            UUID existingId = terms.findTermIdByNameKey(ownerId, key).orElse(null);
+            if (existingId != null) {
+                ids.put(key, existingId);
+                // 已存在但未入队 → 补入队（自动，不需要用户点）
+                String status = terms.findStatus(ownerId, existingId).orElse("unknown");
+                if ("unknown".equals(status)) {
+                    intake.introduce(node.name(), null);
+                }
+            } else {
+                ids.put(key, intake.introduce(node.name(), null));
+                created++;
+            }
+        }
+
+        int createdEdges = 0;
+        for (PlanPort.Edge edge : plan.edges()) {
+            UUID fromId = ids.get(TermNameNormalizer.key(edge.from()));
+            UUID toId = ids.get(TermNameNormalizer.key(edge.to()));
+            if (fromId == null || toId == null) {
+                continue;
+            }
+            if (!edges.existsActive(ownerId, "plan", edge.type(), fromId, toId)) {
+                edges.insertByAgent(UUID.randomUUID(), ownerId, "plan", edge.type(), fromId, toId);
+                createdEdges++;
+            }
+        }
+
+        return Map.of(
+                "goal", goal,
+                "createdNodes", created,
+                "createdEdges", createdEdges,
+                "order", plan.order(),
+                "nodes", ids.entrySet().stream()
+                        .map(e -> Map.of("nameKey", e.getKey(), "id", e.getValue().toString()))
+                        .toList());
+    }
+
+    // ---------- 校验 ----------
+
+    private void validate(PlanPort.Plan plan, String goal, List<PlanPort.TermRef> existing) {
+        if (plan == null || plan.nodes() == null || plan.nodes().isEmpty()) {
+            throw new ApiException(422, "PLAN_EMPTY", "规划结果为空");
+        }
+        if (plan.nodes().size() > MAX_NODES) {
+            throw new ApiException(422, "PLAN_TOO_LARGE",
+                    "路径节点超过上限 " + MAX_NODES + "（实际 " + plan.nodes().size() + "）");
+        }
+        if (plan.edges() != null && plan.edges().size() > MAX_EDGES) {
+            throw new ApiException(422, "PLAN_TOO_LARGE", "路径边超过上限 " + MAX_EDGES);
+        }
+
+        Set<String> names = new HashSet<>();
+        for (PlanPort.Node node : plan.nodes()) {
+            String key = TermNameNormalizer.key(node.name());
+            if (key.isEmpty()) {
+                throw new ApiException(422, "PLAN_INVALID_NODE", "节点名不能为空");
+            }
+            if (!names.add(key)) {
+                throw new ApiException(422, "PLAN_DUPLICATE_NODE", "节点重复：" + node.name());
+            }
+        }
+        String goalKey = TermNameNormalizer.key(goal);
+        if (!goalKey.isEmpty() && !names.contains(goalKey)) {
+            throw new ApiException(422, "PLAN_MISSING_GOAL",
+                    "路径里必须包含目标节点「" + goal + "」");
+        }
+
+        Map<String, Set<String>> adjacency = new HashMap<>();
+        for (PlanPort.Edge edge : plan.edges() == null ? List.<PlanPort.Edge>of() : plan.edges()) {
+            if (!ALLOWED_EDGE_TYPES.contains(edge.type())) {
+                throw new ApiException(422, "PLAN_BAD_EDGE_TYPE",
+                        "计划层不允许的边类型：" + edge.type());
+            }
+            String fromKey = TermNameNormalizer.key(edge.from());
+            String toKey = TermNameNormalizer.key(edge.to());
+            if (fromKey.equals(toKey)) {
+                throw new ApiException(422, "PLAN_SELF_LOOP", "出现自环：" + edge.from());
+            }
+            if (!names.contains(fromKey) || !names.contains(toKey)) {
+                throw new ApiException(422, "PLAN_DANGLING_EDGE",
+                        "边的端点不在路径节点里：" + edge.from() + " -> " + edge.to());
+            }
+            adjacency.computeIfAbsent(toKey, k -> new HashSet<>()).add(fromKey);
+        }
+
+        // 环检测（DFS）
+        Set<String> visiting = new HashSet<>();
+        Set<String> done = new HashSet<>();
+        for (String node : names) {
+            if (hasCycle(node, adjacency, visiting, done)) {
+                throw new ApiException(422, "PLAN_CYCLE", "路径里存在环，无法排序");
+            }
+        }
+
+        // order 必须是拓扑序且覆盖所有节点
+        List<String> order = plan.order() == null ? List.of() : plan.order();
+        if (order.size() != names.size()) {
+            throw new ApiException(422, "PLAN_BAD_ORDER", "顺序必须覆盖全部节点");
+        }
+        Set<String> seen = new HashSet<>();
+        for (String name : order) {
+            String key = TermNameNormalizer.key(name);
+            if (!names.contains(key)) {
+                throw new ApiException(422, "PLAN_BAD_ORDER", "顺序里出现未知节点：" + name);
+            }
+            Set<String> deps = adjacency.getOrDefault(key, Set.of());
+            if (!seen.containsAll(deps)) {
+                throw new ApiException(422, "PLAN_BAD_ORDER",
+                        "顺序不合法：" + name + " 的前置还没排到前面");
+            }
+            seen.add(key);
+        }
+    }
+
+    private boolean hasCycle(String node, Map<String, Set<String>> adjacency,
+                             Set<String> visiting, Set<String> done) {
+        if (done.contains(node)) {
+            return false;
+        }
+        if (!visiting.add(node)) {
+            return true;
+        }
+        for (String next : adjacency.getOrDefault(node, Set.of())) {
+            if (hasCycle(next, adjacency, visiting, done)) {
+                return true;
+            }
+        }
+        visiting.remove(node);
+        done.add(node);
+        return false;
+    }
+
+    private String displayOf(UUID ownerId, UUID termId) {
+        return terms.findById(ownerId, termId)
+                .flatMap(t -> t.names().stream().filter(Term.Name::canonical)
+                        .map(Term.Name::display).findFirst())
+                .orElse(null);
+    }
+}

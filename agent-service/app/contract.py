@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-Role = Literal["proposer", "judge", "diagram"]
+Role = Literal["proposer", "judge", "plan", "diagram"]
 
 TermStatus = Literal[
     "unknown", "queued", "explained", "judging", "blocked",
@@ -83,6 +83,26 @@ class Judgement(BaseModel):
     feedback: str = Field(max_length=500)
 
 
+class PlanNode(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    status: TermStatus
+    why: str | None = Field(default=None, max_length=300)
+
+
+class PlanEdge(BaseModel):
+    from_: str = Field(alias="from", min_length=1, max_length=200)
+    to: str = Field(min_length=1, max_length=200)
+    type: Literal["prerequisite", "part_of", "derived_from"]
+    why: str | None = Field(default=None, max_length=300)
+
+
+class PlanProposal(BaseModel):
+    nodes: list[PlanNode] = Field(max_length=6)
+    edges: list[PlanEdge] = Field(default_factory=list, max_length=10)
+    order: list[str] = Field(default_factory=list, max_length=6)
+    rationale: str | None = Field(default=None, max_length=500)
+
+
 class Usage(BaseModel):
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
@@ -104,7 +124,7 @@ class ErrorBody(BaseModel):
 class AgentResponse(BaseModel):
     request_id: uuid.UUID
     status: Literal["ok", "rejected", "unavailable"]
-    payload: Proposal | Judgement | None = None
+    payload: Proposal | Judgement | PlanProposal | None = None
     error: ErrorBody | None = None
     usage: Usage | None = None
     trace: Trace | None = None

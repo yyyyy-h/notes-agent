@@ -21,6 +21,7 @@ from .contract import (
     AgentResponse,
     ErrorBody,
     Judgement,
+    PlanProposal,
     Proposal,
     Trace,
     Usage,
@@ -79,6 +80,22 @@ def _format_facts(req: AgentRequest) -> str:
 
 def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
     """返回 (system, user)。两个角色共享同一个 facts 渲染，避免出现两套事实描述。"""
+    if req.role == "plan":
+        system = prompts.plan_system()
+        parts = [
+            "【Z0 系统约束】",
+            system,
+            "",
+            "【Z2 领域事实（已有图谱）】",
+            _format_facts(req),
+            "",
+            "【任务】",
+            f"学习者想学：{req.facts.term.name}。请给出为了学会它所需的前置路径。",
+        ]
+        if req.constraints.forbidden_terms:
+            parts.append("不要使用这些名称：" + "、".join(req.constraints.forbidden_terms))
+        return system, "\n".join(parts)
+
     if req.role == "proposer":
         system = prompts.proposer_system()
         parts = [
@@ -127,10 +144,16 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
     started = time.monotonic()
     system, user = build_user_prompt(req)
     context_hash = "sha256:" + hashlib.sha256(user.encode("utf-8")).hexdigest()[:16]
-    payload_name = "proposal" if req.role == "proposer" else "judgement"
-    prompt_version = (
-        prompts.PROPOSER_VERSION if req.role == "proposer" else prompts.JUDGE_VERSION
-    )
+    payload_name = {
+        "proposer": "proposal",
+        "judge": "judgement",
+        "plan": "plan_proposal",
+    }[req.role]
+    prompt_version = {
+        "proposer": prompts.PROPOSER_VERSION,
+        "judge": prompts.JUDGE_VERSION,
+        "plan": prompts.PLAN_VERSION,
+    }[req.role]
 
     prompt = user
     tokens_in = tokens_out = 0
@@ -156,9 +179,11 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
         else:
             errors = validate_payload(payload_name, raw)
             if not errors:
-                payload = (
-                    Proposal(**raw) if payload_name == "proposal" else Judgement(**raw)
-                )
+                payload = {
+                    "proposal": Proposal,
+                    "judgement": Judgement,
+                    "plan_proposal": PlanProposal,
+                }[payload_name](**raw)
                 return AgentResponse(
                     request_id=req.request_id,
                     status="ok",

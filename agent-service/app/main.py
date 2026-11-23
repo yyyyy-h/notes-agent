@@ -28,6 +28,7 @@ def health() -> dict[str, object]:
             "proposer": prompts.PROPOSER_VERSION,
             "judge": prompts.JUDGE_VERSION,
             "rubric": prompts.RUBRIC_VERSION,
+            "plan": prompts.PLAN_VERSION,
         },
         "model": os.environ.get("LLM_MODEL", "deepseek-flash"),
     }
@@ -36,6 +37,11 @@ def health() -> dict[str, object]:
 @app.post("/v1/teach", response_model=AgentResponse)
 def teach(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
     return service.run(req.model_copy(update={"role": "proposer"}), provider)
+
+
+@app.post("/v1/plan", response_model=AgentResponse)
+def plan(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
+    return service.run(req.model_copy(update={"role": "plan"}), provider)
 
 
 @app.post("/v1/judge", response_model=AgentResponse)

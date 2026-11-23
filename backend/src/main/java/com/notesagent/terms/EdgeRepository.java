@@ -53,6 +53,12 @@ public class EdgeRepository {
                 id, ownerId, layer, typeCode, from, to, createdBy));
     }
 
+    /** Agent 提议、用户点头后落库的计划边（created_by=agent，可溯源）。 */
+    public void insertByAgent(UUID id, UUID ownerId, String layer, String typeCode,
+                              UUID from, UUID to) {
+        insert(id, ownerId, layer, typeCode, from, to, "agent");
+    }
+
     public List<EdgeRow> listActiveByLayer(UUID ownerId, String layer) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
                 "select id, layer, type_code, from_term_id, to_term_id from app.edges "

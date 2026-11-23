@@ -156,3 +156,57 @@ def test_request_id_is_echoed(role: str) -> None:
     reply = GOOD_PROPOSAL if role == "proposer" else GOOD_JUDGEMENT
     resp = service.run(req.model_copy(update={"role": role}), FakeProvider([reply]))
     assert str(resp.request_id) == req_id
+
+
+# ---------- 路径规划（/v1/plan） ----------
+
+GOOD_PLAN = json.dumps(
+    {
+        "nodes": [
+            {"name": "进程", "status": "unknown", "why": "线程依附进程存在"},
+            {"name": "线程", "status": "unknown", "why": "本次目标"},
+        ],
+        "edges": [{"from": "进程", "to": "线程", "type": "prerequisite", "why": "先懂进程"}],
+        "order": ["进程", "线程"],
+        "rationale": "线程是进程内部的执行单元",
+    },
+    ensure_ascii=False,
+)
+
+
+def _plan_request() -> AgentRequest:
+    return AgentRequest.model_validate(
+        json.loads((FIXTURES / "plan.request.json").read_text(encoding="utf-8"))
+    )
+
+
+def test_plan_ok() -> None:
+    resp = service.run(_plan_request(), FakeProvider([GOOD_PLAN]))
+    assert resp.status == "ok"
+    assert resp.payload is not None
+    assert [n.name for n in resp.payload.nodes] == ["进程", "线程"]
+    assert resp.payload.order == ["进程", "线程"]
+    assert resp.trace is not None
+    assert resp.trace.prompt_version == "plan-system-v2"
+
+
+def test_plan_rejects_unknown_edge_type() -> None:
+    """边类型越界（used_for 不是计划层允许的）必须被契约拒绝。"""
+    bad = json.loads(GOOD_PLAN)
+    bad["edges"][0]["type"] = "used_for"
+    resp = service.run(_plan_request(), FakeProvider([json.dumps(bad)] * 3))
+    assert resp.status == "rejected"
+
+
+def test_plan_rejects_too_many_nodes() -> None:
+    bad = json.loads(GOOD_PLAN)
+    bad["nodes"] = [{"name": f"n{i}", "status": "unknown"} for i in range(7)]
+    resp = service.run(_plan_request(), FakeProvider([json.dumps(bad)] * 3))
+    assert resp.status == "rejected"
+
+
+def test_plan_prompt_mentions_goal_and_existing_graph() -> None:
+    system, user = service.build_user_prompt(_plan_request())
+    assert "线程" in user
+    assert "进程" in user            # 已有图谱节点要作为事实传入
+    assert "先学会" in system or "前置" in system

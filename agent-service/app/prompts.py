@@ -9,6 +9,7 @@ PROMPT_DIR = Path(__file__).parent / "prompts"
 PROPOSER_VERSION = "proposer-system-v1"
 JUDGE_VERSION = "judge-system-v1"
 RUBRIC_VERSION = "judge-rubric-v1"
+PLAN_VERSION = "plan-system-v2"
 
 
 def _read(name: str) -> str:
@@ -25,3 +26,7 @@ def judge_system() -> str:
 
 def judge_rubric() -> str:
     return _read(RUBRIC_VERSION)
+
+
+def plan_system() -> str:
+    return _read(PLAN_VERSION)

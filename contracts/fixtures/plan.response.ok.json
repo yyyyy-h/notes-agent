@@ -1,0 +1,42 @@
+{
+  "request_id": "c1a2b3d4-1111-2222-3333-444455556666",
+  "status": "ok",
+  "payload": {
+    "nodes": [
+      {
+        "name": "进程",
+        "status": "unknown",
+        "why": "线程必须依附进程而存在"
+      },
+      {
+        "name": "线程",
+        "status": "unknown",
+        "why": "本次学习目标"
+      }
+    ],
+    "edges": [
+      {
+        "from": "进程",
+        "to": "线程",
+        "type": "prerequisite",
+        "why": "先懂进程才能懂线程"
+      }
+    ],
+    "order": [
+      "进程",
+      "线程"
+    ],
+    "rationale": "线程是进程内部的执行单元，没有进程的概念无法理解线程。"
+  },
+  "usage": {
+    "tokens_in": 500,
+    "tokens_out": 120,
+    "latency_ms": 2600
+  },
+  "trace": {
+    "prompt_version": "plan-system-v1",
+    "model": "deepseek-flash",
+    "context_hash": "sha256:aaa1...",
+    "repair_attempts": 0
+  }
+}

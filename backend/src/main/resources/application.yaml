@@ -53,3 +53,10 @@ llm:
   api-key: ${LLM_API_KEY:}
   timeout-seconds: ${LLM_TIMEOUT_SECONDS:60}
   repair-attempts: 2
+
+# Agent 服务（Python）：路径规划等"思考"工作。
+# 默认关闭 = fail-closed：规划不可用时明确报错，不编造路径。
+agent:
+  enabled: ${AGENT_ENABLED:false}
+  base-url: ${AGENT_BASE_URL:http://127.0.0.1:8001}
+  timeout-seconds: 60

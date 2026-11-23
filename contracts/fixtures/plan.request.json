@@ -1,0 +1,19 @@
+{
+  "request_id": "c1a2b3d4-1111-2222-3333-444455556666",
+  "role": "plan",
+  "locale": "zh-CN",
+  "facts": {
+    "term": {
+      "name": "线程"
+    },
+    "anchors": [
+      {
+        "name": "进程",
+        "status": "unknown"
+      }
+    ]
+  },
+  "constraints": {
+    "max_new_terms": 5
+  }
+}
