@@ -1,0 +1,108 @@
+package com.notesagent.terms;
+
+import com.notesagent.tenant.TenantAwareJdbc;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+/**
+ * 术语仓储。
+ *
+ * <p>与笔记同样的两层纪律：SQL 显式带 owner_id + 全部走 {@link TenantAwareJdbc}。
+ */
+@Repository
+public class TermRepository {
+
+    private static final RowMapper<Term> TERM_MAPPER = TermRepository::mapTerm;
+
+    private final TenantAwareJdbc tenantJdbc;
+
+    public TermRepository(TenantAwareJdbc tenantJdbc) {
+        this.tenantJdbc = tenantJdbc;
+    }
+
+    public void insertTerm(UUID id, UUID ownerId) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "insert into app.terms (id, owner_id) values (?, ?)", id, ownerId));
+    }
+
+    public void insertName(UUID id, UUID ownerId, UUID termId, String nameKey,
+                           String display, String kind) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "insert into app.term_names (id, owner_id, term_id, name_key, display, kind, normalizer_version) "
+                        + "values (?, ?, ?, ?, ?, ?, ?)",
+                id, ownerId, termId, nameKey, display, kind, TermNameNormalizer.VERSION));
+    }
+
+    /** 该 name_key 是否已被占用（规范名或别名都算）。 */
+    public Optional<String> findNameOwnerDisplay(UUID ownerId, String nameKey) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                        "select display from app.term_names where owner_id = ? and name_key = ?",
+                        (rs, n) -> rs.getString("display"), ownerId, nameKey)
+                .stream().findFirst());
+    }
+
+    public Optional<Term> findById(UUID ownerId, UUID termId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                        "select id, owner_id, definition, status, version, created_at, updated_at "
+                                + "from app.terms where id = ? and owner_id = ? and archived_at is null",
+                        TERM_MAPPER, termId, ownerId)
+                .stream().findFirst()
+                .map(t -> withNames(jdbc, t)));
+    }
+
+    public List<Term> list(UUID ownerId, int limit) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                        "select id, owner_id, definition, status, version, created_at, updated_at "
+                                + "from app.terms where owner_id = ? and archived_at is null "
+                                + "order by created_at desc limit ?",
+                        TERM_MAPPER, ownerId, limit)
+                .stream().map(t -> withNames(jdbc, t)).toList());
+    }
+
+    /** 已有术语数量（用于测试与容量判断）。 */
+    public long count(UUID ownerId) {
+        Long n = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
+                "select count(*) from app.terms where owner_id = ? and archived_at is null",
+                Long.class, ownerId));
+        return n == null ? 0 : n;
+    }
+
+    private Term withNames(JdbcTemplate jdbc, Term t) {
+        List<Term.Name> names = jdbc.query(
+                "select id, display, name_key, kind from app.term_names "
+                        + "where owner_id = ? and term_id = ? order by kind, created_at",
+                (rs, n) -> new Term.Name(
+                        rs.getObject("id", UUID.class),
+                        rs.getString("display"),
+                        rs.getString("name_key"),
+                        rs.getString("kind")),
+                t.ownerId(), t.id());
+        return new Term(t.id(), t.ownerId(), t.definition(), t.status(), t.version(),
+                t.createdAt(), t.updatedAt(), names);
+    }
+
+    private static Term mapTerm(ResultSet rs, int rowNum) throws SQLException {
+        return new Term(
+                rs.getObject("id", UUID.class),
+                rs.getObject("owner_id", UUID.class),
+                rs.getString("definition"),
+                rs.getString("status"),
+                rs.getInt("version"),
+                rs.getTimestamp("created_at").toInstant(),
+                rs.getTimestamp("updated_at").toInstant(),
+                List.of());
+    }
+
+    /** 便于测试断言时间戳。 */
+    static Instant at(ResultSet rs, String column) throws SQLException {
+        java.sql.Timestamp ts = rs.getTimestamp(column);
+        return ts == null ? null : ts.toInstant();
+    }
+}
