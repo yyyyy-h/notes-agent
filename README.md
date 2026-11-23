@@ -50,7 +50,7 @@
 |---|---|
 | 0 需求澄清与范围冻结 | ✅ 已冻结 v1.1 |
 | 1 架构提案 | 🟢 1A/1B 已批准；1C/1D/1E 已按推荐批准；仅剩 C1/C2（是否启动阶段 2、是否装 JDK 21） |
-| 2 工程脚手架 | 🟡 进行中：第一刀已通（空壳可构建、可启动、可访问）；待接 PostgreSQL / Flyway / 集成测试 / CI |
+| 2 工程脚手架 | 🟡 进行中：空壳可构建可启动 ✅；PostgreSQL + Flyway + 三角色 + Testcontainers 集成测试 ✅；待做：CI、Harness 空实现骨架 |
 | 3 核心领域实现 | ⏸ 未开始（11 个切片，切片 0 = 认证与租户隔离） |
 | 4 上线准备 | ⏸ 未开始 |
 
@@ -58,22 +58,26 @@
 
 ## 本地跑起来
 
-**依赖**：JDK 21（`~/.jdks/jdk-21.0.13.1`，可用 `JAVA_HOME_21` 覆盖）、Maven 3.9+、bash。
+**依赖**：JDK 21（`~/.jdks/jdk-21.0.13.1`，可用 `JAVA_HOME_21` 覆盖）、Maven 3.9+、Docker（含 Compose）、bash。
 
 ```bash
-# 一键门禁（当前 = 编译 + 单测 + 打包）
+# 1) 起数据库（首次会创建 app_business / app_migrator / app_ops 三个角色）
+docker compose up -d db
+
+# 2) 一键门禁：编译 + 单测 + Testcontainers 集成测试 + 打包
 bash scripts/verify.sh
 
-# 启动空壳
+# 3) 启动
 JAVA_HOME=~/.jdks/jdk-21.0.13.1 \
   java -jar backend/target/notes-agent-backend-0.1.0-SNAPSHOT.jar --server.port=8080
 
-# 验证
+# 4) 验证（Flyway 会在启动时自动迁移）
 curl http://127.0.0.1:8080/api/health
 # {"status":"UP","service":"notes-agent","apiVersion":"v1"}
 ```
 
-**当前能力边界**：只有一个健康检查端点。没有数据库、没有迁移、没有业务接口、没有模型调用。
+**当前能力边界**：健康检查端点；PG 连接与迁移；三个数据库角色（含 RLS 属性）。
+**还没有**：任何业务表、业务接口、模型调用。
 
 ## 协作约定
 

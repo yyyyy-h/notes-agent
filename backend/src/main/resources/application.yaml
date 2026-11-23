@@ -5,8 +5,24 @@ spring:
   application:
     name: notes-agent
 
-# 管理端点：只暴露 health / info，其余一律关闭。
-# 理由：Actuator 默认端点里有 env、configprops、heapdump 等，暴露面过大。
+  # 数据库连接：全部可被环境变量覆盖，不写死任何地址与口令
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/notes}
+    username: ${DB_USER:notes}
+    password: ${DB_PASSWORD:notes-dev-only}
+    hikari:
+      maximum-pool-size: 8
+      connection-timeout: 5000
+      # 后续切片：租户上下文用「事务级 SET LOCAL app.uid」注入，禁用会话级 SET（D5/M22）
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # 历史表留在 public，避免业务 schema 回滚时被 CASCADE 连带删除
+    table: flyway_schema_history
+    baseline-on-migrate: false
+    validate-on-migrate: true
+
 management:
   endpoints:
     web:
@@ -22,3 +38,4 @@ logging:
   level:
     root: INFO
     com.notesagent: INFO
+    org.flywaydb: INFO

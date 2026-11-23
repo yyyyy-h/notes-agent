@@ -1,0 +1,26 @@
+# 本地开发用 PostgreSQL。
+# 用法： docker compose up -d db
+# 首次初始化时会自动执行 backend/src/main/resources/db/bootstrap 下的脚本（创建三个角色）。
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: notes-agent-db
+    environment:
+      POSTGRES_DB: notes
+      POSTGRES_USER: notes
+      POSTGRES_PASSWORD: notes-dev-only
+      # 让 initdb 用 UTF8 + 明确的排序规则，避免默认值因平台而异
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      - "5432:5432"
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      - ./backend/src/main/resources/db/bootstrap:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notes -d notes"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  dbdata:
