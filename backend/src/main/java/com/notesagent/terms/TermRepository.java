@@ -48,6 +48,51 @@ public class TermRepository {
                 .stream().findFirst());
     }
 
+    /** 由 name_key 反查术语 id。 */
+    public Optional<UUID> findTermIdByNameKey(UUID ownerId, String nameKey) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                        "select term_id from app.term_names where owner_id = ? and name_key = ?",
+                        (rs, n) -> rs.getObject("term_id", UUID.class), ownerId, nameKey)
+                .stream().findFirst());
+    }
+
+    public Optional<String> findStatus(UUID ownerId, UUID termId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                        "select status from app.terms where id = ? and owner_id = ?",
+                        (rs, n) -> rs.getString("status"), termId, ownerId)
+                .stream().findFirst());
+    }
+
+    public void setDefinition(UUID ownerId, UUID termId, String definition) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "update app.terms set definition = ?, updated_at = now() where id = ? and owner_id = ?",
+                definition, termId, ownerId));
+    }
+
+    /**
+     * 列出该用户所有"尚未确认"的名称（规范名与别名），用于讲解文本的未定义词扫描。
+     *
+     * <p>这是规则 3 的**确定性兜底**：不需要模型判断，直接做子串匹配。
+     * 代价是召回率有上限（同义改写扫不到）——这一点已在 1D 文档中声明为已知限制。
+     */
+    public List<UnconfirmedName> listUnconfirmedNames(UUID ownerId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                "select n.display, n.name_key, n.term_id, t.status "
+                        + "from app.term_names n join app.terms t on t.id = n.term_id "
+                        + "where n.owner_id = ? and t.archived_at is null "
+                        + "and t.status not in ('confirmed', 'declared_known')",
+                (rs, n) -> new UnconfirmedName(
+                        rs.getString("display"),
+                        rs.getString("name_key"),
+                        rs.getObject("term_id", UUID.class),
+                        rs.getString("status")),
+                ownerId));
+    }
+
+    /** 未确认名称视图。 */
+    public record UnconfirmedName(String display, String nameKey, UUID termId, String status) {
+    }
+
     public Optional<Term> findById(UUID ownerId, UUID termId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
                         "select id, owner_id, definition, status, version, created_at, updated_at "

@@ -1,5 +1,6 @@
 package com.notesagent.api;
 
+import com.notesagent.study.ExplanationService;
 import com.notesagent.study.SessionRepository;
 import com.notesagent.study.SessionService;
 import com.notesagent.study.TermStateMachine;
@@ -25,6 +26,16 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/terms")
 public class StudyController {
 
+    public record ExplanationRequest(
+            @NotBlank @Size(max = 5000) String text,
+            java.util.List<NewTermRequest> newTerms) {
+    }
+
+    public record NewTermRequest(
+            @NotBlank @Size(max = 200) String name,
+            @Size(max = 5000) String definition) {
+    }
+
     public record RestatementRequest(
             @NotBlank @Size(max = 5000) String text,
             @NotBlank String idempotencyKey,
@@ -43,17 +54,28 @@ public class StudyController {
     private final TermStateMachine machine;
     private final SessionService sessions;
     private final SessionRepository sessionRepository;
+    private final ExplanationService explanations;
 
     public StudyController(TermStateMachine machine, SessionService sessions,
-                           SessionRepository sessionRepository) {
+                           SessionRepository sessionRepository, ExplanationService explanations) {
         this.machine = machine;
         this.sessions = sessions;
         this.sessionRepository = sessionRepository;
+        this.explanations = explanations;
     }
 
+    /**
+     * 提交讲解。**必须带文本**：预算与未定义词校验都依赖它。
+     * 同一目标术语的多次提交会累计到同一个教学段（重试不重置预算）。
+     */
     @PostMapping("/{id}/explain")
-    public Map<String, Object> explain(@PathVariable UUID id) {
-        return machine.explain(id);
+    public Map<String, Object> explain(@PathVariable UUID id,
+                                       @Valid @RequestBody ExplanationRequest request) {
+        var newTerms = request.newTerms() == null ? java.util.List.<ExplanationService.NewTerm>of()
+                : request.newTerms().stream()
+                        .map(t -> new ExplanationService.NewTerm(t.name(), t.definition()))
+                        .toList();
+        return explanations.explain(id, null, request.text(), newTerms);
     }
 
     @PostMapping("/{id}/restatement")

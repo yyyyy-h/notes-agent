@@ -106,7 +106,9 @@ class StateMachineTest {
     private JsonNode explain(String token, String termId) throws Exception {
         return objectMapper.readTree(
                 mvc.perform(post("/api/terms/" + termId + "/explain")
-                                .header("Authorization", "Bearer " + token))
+                                .header("Authorization", "Bearer " + token)
+                                .contentType(APPLICATION_JSON)
+                                .content("{\"text\":\"这个术语是这么理解的\",\"newTerms\":[]}"))
                         .andReturn().getResponse().getContentAsString());
     }
 
@@ -171,7 +173,10 @@ class StateMachineTest {
         String token = login();
         String t = term(token, "未入队术语");
 
-        mvc.perform(post("/api/terms/" + t + "/explain").header("Authorization", "Bearer " + token))
+        // explain 现在必须带讲解文本（预算与未定义词校验依赖它）
+        String body = "{\"text\":\"未入队就想解释\",\"newTerms\":[]}";
+        mvc.perform(post("/api/terms/" + t + "/explain").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON).content(body))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("INVALID_TRANSITION"));
     }

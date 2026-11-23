@@ -71,7 +71,9 @@ class FailClosedTest {
                 .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(termId)));
 
         mvc.perform(post("/api/terms/" + termId + "/explain")
-                        .header("Authorization", "Bearer " + token))
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"text\":\"理解说明\",\"newTerms\":[]}"))
                 .andExpect(status().isOk());
 
         MvcResult rr = mvc.perform(post("/api/terms/" + termId + "/restatement")
@@ -107,7 +109,9 @@ class FailClosedTest {
         mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
                 .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(termId)));
         mvc.perform(post("/api/terms/" + termId + "/explain")
-                .header("Authorization", "Bearer " + token));
+                .header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON)
+                .content("{\"text\":\"理解说明2\",\"newTerms\":[]}"));
 
         mvc.perform(post("/api/terms/" + termId + "/restatement")
                         .header("Authorization", "Bearer " + token)

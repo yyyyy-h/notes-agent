@@ -108,7 +108,9 @@ class LlmJudgeTest {
 
         mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
                 .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(id)));
-        mvc.perform(post("/api/terms/" + id + "/explain").header("Authorization", "Bearer " + token))
+        mvc.perform(post("/api/terms/" + id + "/explain").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"text\":\"理解说明\",\"newTerms\":[]}"))
                 .andExpect(status().isOk());
         return id;
     }

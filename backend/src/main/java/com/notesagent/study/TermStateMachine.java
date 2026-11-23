@@ -33,12 +33,14 @@ public class TermStateMachine {
     private final TermStateRepository states;
     private final RecitationRepository recitations;
     private final JudgementPort judge;
+    private final StepRepository steps;
 
     public TermStateMachine(TermStateRepository states, RecitationRepository recitations,
-                            JudgementPort judge) {
+                            JudgementPort judge, StepRepository steps) {
         this.states = states;
         this.recitations = recitations;
         this.judge = judge;
+        this.steps = steps;
     }
 
     public Map<String, Object> explain(UUID termId) {
@@ -131,6 +133,8 @@ public class TermStateMachine {
         if (!states.transition(ownerId, termId, "judging", "confirmed")) {
             throw new ApiException(409, "INVALID_TRANSITION", "状态已被并发修改，请刷新");
         }
+        // 一个教学段 = 一次讲解 + 复述；确认掌握即关闭该段
+        steps.closeOpen(ownerId, termId);
         return stateOf(termId, "confirmed");
     }
 
@@ -152,6 +156,7 @@ public class TermStateMachine {
         if (!states.park(ownerId, termId, reason)) {
             throw new ApiException(409, "INVALID_TRANSITION", "已确认的术语不能直接放弃");
         }
+        steps.closeOpen(ownerId, termId);
         return stateOf(termId, "parked");
     }
 
