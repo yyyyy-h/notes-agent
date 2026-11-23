@@ -1,0 +1,16 @@
+# 统一换行符：源码与脚本一律 LF，避免 Windows 下 CRLF 弄坏 bash 脚本
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.md   text eol=lf
+*.java text eol=lf
+*.xml  text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf
+*.json text eol=lf
+
+# 二进制：不做换行转换
+*.png  binary
+*.jpg  binary
+*.jar  binary
+*.zip  binary
