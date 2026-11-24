@@ -27,8 +27,8 @@ const NODE_W = 104;
 const NODE_H = 32;
 const GAP_X = 22;
 const GAP_Y = 76;
-const CANVAS_W = 1000;
-const CANVAS_H = 620;
+const CANVAS_W = 1200;
+const CANVAS_H = 780;
 
 /**
  * 知识图谱（只读）。

@@ -22,11 +22,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class GraphService {
 
-    /** 语义画布尺寸（前端按这个比例缩放到容器）。 */
-    private static final double CANVAS_W = 1000;
-    private static final double CANVAS_H = 620;
-    private static final double PADDING = 56;
-
     private final TermRepository terms;
     private final EdgeRepository edges;
     private final TermEmbeddingRepository embeddings;
@@ -86,6 +81,11 @@ public class GraphService {
         body.put("nodes", nodes);
         body.put("edges", edgesOut);
         body.put("layout", "semantic");
+        body.put("canvas", Map.of(
+                "width", SemanticLayout.CANVAS_W,
+                "height", SemanticLayout.CANVAS_H,
+                "nodeWidth", SemanticLayout.NODE_W,
+                "nodeHeight", SemanticLayout.NODE_H));
         return body;
     }
 
@@ -101,29 +101,14 @@ public class GraphService {
         if (vectors.size() < 3) {
             return; // 点太少，PCA 没有意义
         }
+        // SemanticLayout 已经做好投影、防重叠和边界夹紧，直接给画布坐标
         List<SemanticLayout.Point> points = SemanticLayout.project(vectors);
         if (points.isEmpty()) {
             return;
         }
-
-        double minX = Double.MAX_VALUE;
-        double maxX = -Double.MAX_VALUE;
-        double minY = Double.MAX_VALUE;
-        double maxY = -Double.MAX_VALUE;
-        for (SemanticLayout.Point p : points) {
-            minX = Math.min(minX, p.x());
-            maxX = Math.max(maxX, p.x());
-            minY = Math.min(minY, p.y());
-            maxY = Math.max(maxY, p.y());
-        }
-        double spanX = Math.max(maxX - minX, 1e-9);
-        double spanY = Math.max(maxY - minY, 1e-9);
-
         Map<String, double[]> byId = new LinkedHashMap<>();
         for (SemanticLayout.Point p : points) {
-            double nx = PADDING + (p.x() - minX) / spanX * (CANVAS_W - 2 * PADDING);
-            double ny = PADDING + (p.y() - minY) / spanY * (CANVAS_H - 2 * PADDING);
-            byId.put(p.termId().toString(), new double[]{nx, ny});
+            byId.put(p.termId().toString(), new double[]{p.x(), p.y()});
         }
         for (Map<String, Object> node : nodes) {
             double[] pos = byId.get((String) node.get("id"));
