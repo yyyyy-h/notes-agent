@@ -64,3 +64,8 @@ agent:
 # 术语向量（pgvector）。默认关闭；关闭时相似度接口返回空，不影响主流程。
 embedding:
   enabled: ${EMBEDDING_ENABLED:false}
+
+# 笔记图片上传：单文件 5MB（与数据库约束一致），整个请求 6MB
+spring.servlet.multipart:
+  max-file-size: 5MB
+  max-request-size: 6MB

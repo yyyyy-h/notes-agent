@@ -421,6 +421,41 @@ export const deleteConversation = (conversationId: string) =>
   api<void>(`/api/conversations/${conversationId}`, { method: 'DELETE' });
 
 
+// ---------- 笔记图片 ----------
+
+/** 上传一张笔记图片，返回可直接写进 markdown 的地址。 */
+export async function uploadNoteImage(file: File): Promise<{ id: string; url: string }> {
+  const form = new FormData();
+  form.append('file', file);
+  const headers = new Headers();
+  const token = getToken();
+  if (token !== null) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const response = await fetch('/api/notes/images', { method: 'POST', headers, body: form });
+  const text = await response.text();
+  const parsed = text === '' ? null : (JSON.parse(text) as unknown);
+  if (!response.ok) {
+    const body = (parsed ?? {}) as { code?: string; message?: string };
+    throw new ApiRequestError(response.status, body.code ?? 'UNKNOWN', body.message ?? `HTTP ${response.status}`);
+  }
+  return parsed as { id: string; url: string };
+}
+
+/** 带鉴权拉图片字节（不把 token 放进 URL，避免进日志/历史）。 */
+export async function fetchNoteImageBlob(url: string): Promise<string> {
+  const headers = new Headers();
+  const token = getToken();
+  if (token !== null) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const response = await fetch(url, { headers });
+  if (!response.ok) {
+    throw new ApiRequestError(response.status, 'IMAGE_FETCH_FAILED', `HTTP ${response.status}`);
+  }
+  return URL.createObjectURL(await response.blob());
+}
+
 // ---------- 笔记 ----------
 
 export type NoteItem = {
@@ -435,6 +470,19 @@ export type NoteItem = {
 };
 
 export const listNotes = () => api<{ items: NoteItem[]; total: number }>('/api/notes');
+
+/** 手写笔记：新建 / 修改。 */
+export const createNote = (title: string, body: string) =>
+  api<NoteItem>('/api/notes', {
+    method: 'POST',
+    body: JSON.stringify({ title, body }),
+  });
+
+export const updateNote = (id: string, title: string, body: string) =>
+  api<NoteItem>(`/api/notes/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title, body }),
+  });
 
 
 // ---------- 知识图谱 ----------

@@ -66,13 +66,25 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
       // 没有坐标的节点（新词还没回填向量）放到底部一排
       const rest = nodes.filter((n) => n.x === undefined || n.y === undefined);
       let bx = 60;
+      let restBottom = 0;
       for (const n of rest) {
         pos.set(n.name, { x: bx, y: CANVAS_H + 30 });
         bx += NODE_W + GAP_X;
+        restBottom = CANVAS_H + 30 + NODE_H;
       }
-      const width = Math.max(CANVAS_W, bx + 40);
-      const height = CANVAS_H + (rest.length > 0 ? 100 : 30);
-      return { pos, width, height, semantic: true };
+      // 画布按**实际节点包围盒**算，保证没有节点被裁掉
+      let maxX = 0;
+      let maxY = 0;
+      for (const p of pos.values()) {
+        maxX = Math.max(maxX, p.x + NODE_W);
+        maxY = Math.max(maxY, p.y + NODE_H);
+      }
+      return {
+        pos,
+        width: Math.max(CANVAS_W, maxX + 40, bx + 40),
+        height: Math.max(CANVAS_H, maxY + 40, restBottom + 40),
+        semantic: true,
+      };
     }
 
     const planEdges = edges.filter((e) => e.layer === 'plan');

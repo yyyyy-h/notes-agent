@@ -1077,3 +1077,41 @@ button.ghost {
 .graph-legend .dot.status-explained { background: var(--accent-weak); border-color: var(--accent); }
 .graph-legend .dot.status-queued { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-color: var(--accent); }
 .graph-legend .sep { margin-left: auto; }
+
+/* ---------- 手写笔记编辑器 ---------- */
+
+.note-editor {
+  margin-bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.note-title-input {
+  font-size: 18px;
+  font-weight: 600;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.note-body-input {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+.md-image {
+  max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}

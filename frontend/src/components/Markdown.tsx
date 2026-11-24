@@ -1,4 +1,54 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { fetchNoteImageBlob } from '../api/client';
+
+/**
+ * 受保护的图片：用 fetch + objectURL 加载，这样 token 不必进 URL。
+ */
+function AuthedImage({ src, alt }: { src: string; alt: string }) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let revoked: string | null = null;
+    let cancelled = false;
+    // 外链直接用，不需要鉴权
+    if (!src.startsWith('/api/')) {
+      setBlobUrl(src);
+      return () => undefined;
+    }
+    void (async () => {
+      try {
+        const url = await fetchNoteImageBlob(src);
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        revoked = url;
+        setBlobUrl(url);
+      } catch {
+        if (!cancelled) {
+          setFailed(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (revoked !== null) {
+        URL.revokeObjectURL(revoked);
+      }
+    };
+  }, [src]);
+
+  if (failed) {
+    return <span className="muted">[图片加载失败]</span>;
+  }
+  if (blobUrl === null) {
+    return <span className="muted">[图片加载中…]</span>;
+  }
+  return <img className="md-image" src={blobUrl} alt={alt} loading="lazy" />;
+}
+
+const IMAGE = /^!\[([^\]]*)\]\(([^)]+)\)\s*$/;
 
 /**
  * 极简 Markdown 渲染（无依赖）。
@@ -46,6 +96,17 @@ export default function Markdown({ text }: { text: string }) {
     const line = lines[i];
 
     if (line.trim() === '') {
+      i += 1;
+      continue;
+    }
+
+    const image = line.match(IMAGE);
+    if (image !== null) {
+      blocks.push(
+        <p key={key++} className="md-p">
+          <AuthedImage src={image[2]} alt={image[1]} />
+        </p>,
+      );
       i += 1;
       continue;
     }
