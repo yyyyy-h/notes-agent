@@ -37,3 +37,6 @@ Thumbs.db
 agent-service/.venv/
 agent-service/**/__pycache__/
 agent-service/.pytest_cache/
+
+# 部署构建产物（由 scripts/build-standalone.sh 生成）
+backend/src/main/resources/static/

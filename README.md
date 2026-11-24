@@ -153,6 +153,30 @@ LLM_API_KEY=sk-... ./.venv/Scripts/python -m uvicorn app.main:app --port 8001
 > 当前 Java 内核**尚未切到** Python 服务（P3 灰度未做），线上链路仍走 Java 实现；
 > Python 服务已可独立运行并通过真机验证（`/v1/teach`、`/v1/judge`）。
 
+## 部署（单端口）
+
+前端构建产物打进 Java jar，浏览器只开一个地址：**http://localhost:8080**
+
+```bash
+# 1) 数据库
+docker compose up -d db
+
+# 2) Python 规划服务（另一个进程）
+cd agent-service && ./.venv/Scripts/python.exe -m uvicorn app.main:app --port 8001
+
+# 3) 构建 + 打包（前端 → jar）
+bash scripts/build-standalone.sh
+
+# 4) 启动
+set -a; . backend/.env.local; set +a
+LLM_ENABLED=true AGENT_ENABLED=true AGENT_BASE_URL=http://127.0.0.1:8001   ~/.jdks/jdk-21.0.13.1/bin/java -jar backend/target/notes-agent-backend-0.1.0-SNAPSHOT.jar --server.port=8080
+```
+
+同一局域网内的设备可访问 `http://<本机IP>:8080`。
+**注意**：现在是 HTTP 明文 + 单机单账号，别把端口暴露到公网。
+
+改完前端要重新执行 `build-standalone.sh` 再重启 jar（不像 dev 模式那样热更新）。
+
 ## 界面怎么用
 
 1. 起数据库 + 后端（见上面第 1、3 步），再起前端：`cd frontend && npm run dev`
