@@ -60,7 +60,10 @@ public class TermService {
     public Term lookup(String name) {
         UUID ownerId = com.notesagent.tenant.TenantContext.require();
         String key = TermNameNormalizer.key(name);
-        UUID termId = terms.findTermIdByNameKey(ownerId, key).orElseThrow(TermService::notFound);
+        UUID termId = terms.findTermIdByNameKey(ownerId, key)
+                .or(() -> terms.findByLookupKey(ownerId, TermNameNormalizer.lookupKey(name))
+                        .map(TermRepository.UnconfirmedName::termId))
+                .orElseThrow(TermService::notFound);
         return terms.findById(ownerId, termId).orElseThrow(TermService::notFound);
     }
 

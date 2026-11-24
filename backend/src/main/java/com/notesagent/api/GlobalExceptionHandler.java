@@ -39,6 +39,14 @@ public class GlobalExceptionHandler {
     }
 
     /** 缺少租户上下文 = 未认证。 */
+    /** 参数非法（如名称归一化后为空）：400，不要漏成 500。 */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> illegalArgument(IllegalArgumentException ex,
+                                                               HttpServletRequest request) {
+        return ResponseEntity.status(400).body(body("VALIDATION_FAILED",
+                ex.getMessage() == null ? "参数不合法" : ex.getMessage(), request));
+    }
+
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<Map<String, Object>> handleIllegalState(
             IllegalStateException e, HttpServletRequest request) {

@@ -271,4 +271,47 @@ class TermModelTest {
         MvcResult r = createEdge(bob, bobTerm, aliceTerm, "prerequisite");
         assertThat(r.getResponse().getStatus()).isEqualTo(404);
     }
+
+    // ---------- 繁简同形（R36）----------
+
+    @Test
+    @DisplayName("繁简同形：用繁体「冪等」也能查到简体「幂等」")
+    void traditionalLookupHitsSimplified() throws Exception {
+        String token = login(newUsername("sc1"));
+        String id = createTerm(token, "幂等");
+
+        mvc.perform(get("/api/terms/lookup").param("name", "冪等")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(id));
+    }
+
+    @Test
+    @DisplayName("引入繁体写法时复用同一个术语，并补成别名（不新建节点）")
+    void traditionalVariantReusesTerm() throws Exception {
+        String token = login(newUsername("sc2"));
+        String id = createTerm(token, "幂等");
+        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(id)));
+
+        String objective = createTerm(token, "目标_繁简");
+        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(objective)));
+
+        // 讲解里把「冪等」当新术语声明
+        mvc.perform(post("/api/terms/" + objective + "/explain")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"text\":\"讲一讲\",\"newTerms\":[{\"name\":\"冪等\"}]}"))
+                .andExpect(status().isOk());
+
+        // 术语总数不变（幂等 + 目标 = 2），并且 幂等 名下多了「冪等」别名
+        mvc.perform(get("/api/terms").header("Authorization", "Bearer " + token))
+                .andExpect(jsonPath("$.total").value(2));
+        MvcResult r = mvc.perform(get("/api/terms/" + id)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn();
+        assertThat(objectMapper.readTree(r.getResponse().getContentAsString())
+                .get("names").toString()).contains("冪等");
+    }
 }

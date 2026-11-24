@@ -3,6 +3,8 @@ package com.notesagent.study;
 import com.notesagent.api.ApiException;
 import com.notesagent.terms.TermNameNormalizer;
 import com.notesagent.terms.TermRepository;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -21,8 +23,11 @@ import org.springframework.stereotype.Component;
  *       声明的新术语、也不是当前正在讲解的目标术语 → 拒绝。</li>
  * </ol>
  *
- * <p>第 2 条用**注册表子串匹配**（确定性、可复现），不依赖模型判断。
- * 已知限制：同义改写扫不到——已作为残余风险记录（1D §3.4 / C3）。
+ * <p>第 2 条用**最长匹配**（长名字优先占位）：
+ * 如果文本里出现"重试机制"，而"重试机制"本身也登记过，就不再因为包含"重试"而报错。
+ * 这修掉了纯子串匹配最常见的误伤。
+ *
+ * <p>已知限制：同义改写扫不到（1D §3.4 / C3 记录的残余风险）。
  */
 @Component
 public class BudgetValidator {
@@ -63,29 +68,70 @@ public class BudgetValidator {
     }
 
     /**
-     * 未定义词扫描。
+     * 未定义词扫描（最长匹配）。
      *
      * @param objectiveTermId 当前正在讲解的术语（它自身当然会出现在文本里）
      * @param declaredTermKeys 本次声明的新术语键
      */
     public void checkNoUndefinedTerms(UUID ownerId, UUID objectiveTermId, String text,
                                       Set<String> declaredKeys) {
-        String normalizedText = TermNameNormalizer.normalizeV1(text);
-        String lowered = normalizedText.toLowerCase(Locale.ROOT);
+        String lowered = TermNameNormalizer.normalizeV1(text).toLowerCase(Locale.ROOT);
+        if (lowered.isEmpty()) {
+            return;
+        }
 
-        for (TermRepository.UnconfirmedName name : terms.listUnconfirmedNames(ownerId)) {
-            if (name.termId().equals(objectiveTermId)) {
-                continue;
+        List<TermRepository.UnconfirmedName> hits = new ArrayList<>();
+        for (TermRepository.UnconfirmedName n : terms.listAllNames(ownerId)) {
+            if (lowered.contains(n.nameKey())) {
+                hits.add(n);
             }
-            if (declaredKeys.contains(name.nameKey())) {
-                continue;
+        }
+        if (hits.isEmpty()) {
+            return;
+        }
+        // 长名字优先占位：避免"重试机制"被拆成"重试"而误报
+        hits.sort(Comparator
+                .comparingInt((TermRepository.UnconfirmedName n) -> n.nameKey().length())
+                .reversed());
+
+        boolean[] covered = new boolean[lowered.length()];
+        for (TermRepository.UnconfirmedName name : hits) {
+            boolean exempt = name.termId().equals(objectiveTermId)
+                    || declaredKeys.contains(name.nameKey())
+                    || "confirmed".equals(name.status())
+                    || "declared_known".equals(name.status());
+
+            int from = 0;
+            while (true) {
+                int idx = lowered.indexOf(name.nameKey(), from);
+                if (idx < 0) {
+                    break;
+                }
+                int end = idx + name.nameKey().length();
+                boolean alreadyCovered = allCovered(covered, idx, end);
+                if (!alreadyCovered && !exempt) {
+                    throw new ApiException(409, "TERM_UNDEFINED_USED",
+                            "讲解里使用了尚未解释的术语「" + name.display() + "」（status="
+                                    + name.status() + "）：请先入队并解释，或在本段声明它为新术语");
+                }
+                markCovered(covered, idx, end);
+                from = end;
             }
-            // 用归一化后的名字做子串匹配（避免全角/大小写造成的漏检）
-            if (lowered.contains(name.nameKey())) {
-                throw new ApiException(409, "TERM_UNDEFINED_USED",
-                        "讲解里使用了尚未解释的术语「" + name.display() + "」（status="
-                                + name.status() + "）：请先入队并解释，或在本段声明它为新术语");
+        }
+    }
+
+    private static boolean allCovered(boolean[] covered, int from, int to) {
+        for (int i = from; i < to; i++) {
+            if (!covered[i]) {
+                return false;
             }
+        }
+        return true;
+    }
+
+    private static void markCovered(boolean[] covered, int from, int to) {
+        for (int i = from; i < to && i < covered.length; i++) {
+            covered[i] = true;
         }
     }
 }

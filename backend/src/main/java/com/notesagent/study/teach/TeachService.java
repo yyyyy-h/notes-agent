@@ -2,9 +2,12 @@ package com.notesagent.study.teach;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
+import com.notesagent.audit.AuditPort;
 import com.notesagent.study.BudgetValidator;
 import com.notesagent.study.ExplanationService;
 import com.notesagent.study.StepRepository;
+import com.notesagent.terms.Term;
+import com.notesagent.terms.TermRepository;
 import com.notesagent.tenant.TenantContext;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,7 +25,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  * "让 Agent 讲解"（学习者视角的唯一入口）。
  *
  * <p>完整链路：**模型生成提案 → 内核校验 → 不合格则带原因重写 → 通过才落库**。
- * 一次性与流式两条路径共用同一套重试规则，区别只在"怎么把内容交给前端"。
+ * 一次性与流式两条路径共用同一套重试规则。
  */
 @Service
 public class TeachService {
@@ -39,14 +42,19 @@ public class TeachService {
     private final ExplanationService explanations;
     private final StepRepository steps;
     private final BudgetValidator budget;
+    private final ObjectProvider<AuditPort> auditProvider;
+    private final TermRepository terms;
 
     public TeachService(ObjectProvider<ExplanationProposer> proposerProvider,
                         ExplanationService explanations, StepRepository steps,
-                        BudgetValidator budget) {
+                        BudgetValidator budget, ObjectProvider<AuditPort> auditProvider,
+                        TermRepository terms) {
         this.proposerProvider = proposerProvider;
         this.explanations = explanations;
         this.steps = steps;
         this.budget = budget;
+        this.auditProvider = auditProvider;
+        this.terms = terms;
     }
 
     // ---------- 一次性 ----------
@@ -79,21 +87,11 @@ public class TeachService {
 
     // ---------- 流式（SSE） ----------
 
-    /**
-     * 流式讲解。事件序列：
-     * <pre>
-     *   event: delta  data: {"text":"…"}                    ← 边生成边推
-     *   event: retry  data: {"attempt":1,"reason":"…"}      ← 上一稿被内核拒绝，前端丢弃草稿
-     *   event: done   data: {"status":"explained",…}        ← 校验通过
-     *   event: error  data: {"code":"…","message":"…"}      ← 彻底失败
-     * </pre>
-     */
     public SseEmitter streamTeach(UUID termId) {
         final UUID ownerId = TenantContext.require();
         SseEmitter emitter = new SseEmitter(180_000L);
 
         executor.execute(() -> {
-            // 异步线程没有 ThreadLocal 上下文，必须显式带上（否则 RLS 直接查不到数据）
             TenantContext.set(ownerId);
             try {
                 streamTeachCore(ownerId, termId, (name, data) -> sendEvent(emitter, name, data));
@@ -120,7 +118,7 @@ public class TeachService {
     /**
      * 流式讲解的**核心**（同步、可测）：草稿 → 内核校验 → 不合格带原因重写。
      *
-     * <p>调用者需自行保证 TenantContext 已设置。
+     * <p>事件序列：delta / retry / done / audit / error。
      */
     public void streamTeachCore(UUID ownerId, UUID termId, TeachSink sink) {
         ExplanationProposer proposer = proposerProvider.getIfAvailable();
@@ -128,6 +126,18 @@ public class TeachService {
             sink.send("error", Map.of(
                     "code", "AGENT_DISABLED",
                     "message", "教学 Agent 未启用（需要 LLM_ENABLED=true 与有效密钥）"));
+            return;
+        }
+
+        // 先查状态：不是 queued 就直接拒绝，不要先跑一遍模型再报错
+        String status = terms.findStatus(ownerId, termId).orElse(null);
+        if (status == null) {
+            sink.send("error", Map.of("code", "TERM_NOT_FOUND", "message", "术语不存在"));
+            return;
+        }
+        if (!"queued".equals(status)) {
+            sink.send("error", Map.of("code", "INVALID_TRANSITION",
+                    "message", "只有待解释（queued）的术语可以讲解，当前状态: " + status));
             return;
         }
 
@@ -166,6 +176,12 @@ public class TeachService {
                 done.put("status", "explained");
                 done.put("agentAttempts", attempt + 1);
                 sink.send("done", done);
+
+                // 审计放在 done 之后：不拖慢用户看到讲解，失败也不影响
+                emitAudit(ownerId, termId, proposal.explanation(),
+                        proposal.newTerms().stream()
+                                .map(ExplanationProposer.DeclaredTerm::name).toList(),
+                        sink);
                 return;
             } catch (ApiException e) {
                 if (isRetryable(e.code())) {
@@ -201,7 +217,6 @@ public class TeachService {
         return budget.maxNewTermsPerSegment() - alreadyUsed;
     }
 
-    /** 把提案交给内核：校验 + 落库，并附上给前端展示的字段。 */
     private Map<String, Object> commit(UUID termId, ExplanationProposer.Proposal proposal) {
         List<ExplanationService.NewTerm> declared = proposal.newTerms().stream()
                 .map(t -> new ExplanationService.NewTerm(t.name(), t.definition()))
@@ -214,6 +229,47 @@ public class TeachService {
         body.put("explanation", proposal.explanation());
         body.put("newTerms", declared.stream().map(ExplanationService.NewTerm::name).toList());
         return body;
+    }
+
+    /** 讲解落库后审计：找出"被引入但没声明"的概念词，只提示不阻断。 */
+    private void emitAudit(UUID ownerId, UUID termId, String explanation,
+                           List<String> declaredNames, TeachSink sink) {
+        AuditPort port = auditProvider.getIfAvailable();
+        if (port == null || !port.enabled()) {
+            return;
+        }
+        try {
+            String termName = terms.findById(ownerId, termId)
+                    .flatMap(t -> t.names().stream().filter(Term.Name::canonical)
+                            .map(Term.Name::display).findFirst())
+                    .orElse("");
+            List<String> known = terms.listAllNames(ownerId).stream()
+                    .filter(n -> "confirmed".equals(n.status()) || "declared_known".equals(n.status()))
+                    .map(TermRepository.UnconfirmedName::display)
+                    .distinct()
+                    .toList();
+            List<AuditPort.Suspected> suspected =
+                    port.audit(ownerId, termName, known, declaredNames, explanation);
+
+            // 过滤噪音：目标术语自己的名字（含别名）、以及已声明的名字，都不该被"审计"出来
+            java.util.Set<String> own = new java.util.HashSet<>();
+            terms.findById(ownerId, termId).ifPresent(t -> t.names().forEach(
+                    n -> own.add(com.notesagent.terms.TermNameNormalizer.key(n.display()))));
+            suspected = suspected.stream()
+                    .filter(su -> !own.contains(
+                            com.notesagent.terms.TermNameNormalizer.key(su.name())))
+                    .toList();
+
+            if (!suspected.isEmpty()) {
+                sink.send("audit", Map.of("suspected", suspected.stream()
+                        .map(su -> Map.of(
+                                "name", su.name(),
+                                "why", su.why() == null ? "" : su.why()))
+                        .toList()));
+            }
+        } catch (Exception e) {
+            log.debug("审计跳过: {}", e.getMessage());
+        }
     }
 
     private boolean isRetryable(String code) {

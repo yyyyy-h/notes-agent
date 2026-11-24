@@ -186,4 +186,38 @@ class BudgetTest {
         assertThat(objectMapper.readTree(second.getResponse().getContentAsString())
                 .get("code").asText()).isEqualTo("TERM_BUDGET_EXCEEDED");
     }
+
+    @Test
+    @DisplayName("最长匹配：声明「重试机制」后，不再因为包含「重试」而误报")
+    void longestMatchAvoidsFalsePositive() throws Exception {
+        String token = login();
+        // 库里已有两个未解释的词：重试、重试机制
+        String retry = term(token, "重试");
+        enqueue(token, retry);
+        String retryMech = term(token, "重试机制");
+        enqueue(token, retryMech);
+
+        String objective = term(token, "目标_longest");
+        enqueue(token, objective);
+
+        // 讲解里出现"重试机制"，并把它声明为新术语（复用已有的）
+        MvcResult r = explain(token, objective, "所谓重试机制，就是失败后再来一次", "重试机制");
+        assertThat(r.getResponse().getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("没声明时仍然拦截（规则 3 不被削弱）")
+    void longestMatchStillBlocksUndeclared() throws Exception {
+        String token = login();
+        String retry = term(token, "重试");
+        enqueue(token, retry);
+
+        String objective = term(token, "目标_longest2");
+        enqueue(token, objective);
+
+        MvcResult r = explain(token, objective, "这里直接用到了重试但没有声明");
+        assertThat(r.getResponse().getStatus()).isEqualTo(409);
+        assertThat(objectMapper.readTree(r.getResponse().getContentAsString())
+                .get("code").asText()).isEqualTo("TERM_UNDEFINED_USED");
+    }
 }

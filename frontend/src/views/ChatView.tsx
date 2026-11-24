@@ -3,8 +3,10 @@ import {
   appendMessage,
   applyGoal,
   ask,
+  createTerm,
   getConversation,
   getSimilar,
+  lookupTerm,
   mergeTerm,
   listMessages,
   patchStudyState,
@@ -32,6 +34,11 @@ type Msg =
   | { id: number; kind: 'agent'; text: string; meta?: string; streaming?: boolean }
   | { id: number; kind: 'user'; text: string }
   | { id: number; kind: 'system'; text: string; tone?: 'ok' | 'warn' }
+  | {
+      id: number;
+      kind: 'audit';
+      items: { name: string; why: string }[];
+    }
   | {
       id: number;
       kind: 'suggest';
@@ -287,6 +294,10 @@ export default function ChatView({
           say('system', '（已按规则重写后通过）');
         }
       },
+      onAudit: (suspected) => {
+        const id = nextId();
+        setMsgs((prev) => [...prev, { id, kind: 'audit', items: suspected } as Msg]);
+      },
       onError: (code, message) => {
         settled = true;
         if (draftId !== null) {
@@ -336,6 +347,18 @@ export default function ChatView({
     }
     const id = nextId();
     setMsgs((prev) => [...prev, { id, kind: 'suggest', items: found, resolved: false }]);
+  }
+
+  /** 审计建议的词：登记进待解释队列（存在则复用）。 */
+  async function adoptSuspected(name: string) {
+    try {
+      const existing = await lookupTerm(name);
+      const id = existing?.id ?? (await createTerm(name)).id;
+      await enqueueTerm(id);
+      say('system', `已把「${name}」加入待解释队列。`, 'ok');
+    } catch (cause) {
+      say('system', `登记失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
+    }
   }
 
   async function doMerge(targetId: string, sourceId: string, msgId: number) {
@@ -581,6 +604,32 @@ export default function ChatView({
         )}
 
         {msgs.map((m) => {
+          if (m.kind === 'audit') {
+            return (
+              <div key={m.id} className="msg msg-agent">
+                <div className="avatar">A</div>
+                <div className="msg-body plan-card">
+                  <div className="plan-head">这段讲解里可能还引入了这些概念</div>
+                  {m.items.map((it) => (
+                    <div key={it.name} className="suggest-row">
+                      <span>
+                        「{it.name}」
+                        {it.why !== '' && <span className="muted">　{it.why}</span>}
+                      </span>
+                      <button
+                        className="chip"
+                        disabled={busy}
+                        onClick={() => void adoptSuspected(it.name)}
+                      >
+                        + 入队
+                      </button>
+                    </div>
+                  ))}
+                  <div className="muted">不处理也没关系——它们只是提示。</div>
+                </div>
+              </div>
+            );
+          }
           if (m.kind === 'suggest') {
             return (
               <div key={m.id} className="msg msg-agent">

@@ -48,6 +48,17 @@ public class TermIntakeService {
             return existingId;
         }
 
+        // 繁简同形（幂等 / 冪等）：视为同一个概念，复用 + 补别名，不再新建
+        java.util.Optional<TermRepository.UnconfirmedName> scriptTwin =
+                terms.findByLookupKey(ownerId, TermNameNormalizer.lookupKey(displayName));
+        if (scriptTwin.isPresent()
+                && !scriptTwin.get().nameKey().equals(key)) {
+            UUID twinId = scriptTwin.get().termId();
+            terms.insertName(UUID.randomUUID(), ownerId, twinId, key, displayName.trim(), "alias");
+            queue.enqueueIfAbsent(twinId);
+            return twinId;
+        }
+
         Term created = create(displayName, key, definition);
         queue.enqueueIfAbsent(created.id());
         return created.id();

@@ -133,6 +133,17 @@ docs/             决策台账、架构、验收剧本、数据模型
 scripts/          verify.sh / verify-frontend.sh / verify-agent.sh / push.sh
 ```
 
+## 依赖披露（后端）
+
+除 Spring Boot 官方 starter 外，只增加了这些有明确理由的依赖：
+
+| 依赖 | 用途 | 许可 |
+|---|---|---|
+| networknt json-schema-validator | 输出契约校验 | Apache-2.0 |
+| spring-security-crypto + bcprov | Argon2id 密码哈希 | Apache-2.0 / MIT |
+| **opencc4j** | **繁简体字形查重（幂等/冪等）** | **Apache-2.0** |
+| Testcontainers / ArchUnit | 测试基础设施 | MIT / Apache-2.0 |
+
 ## 两条门禁（都必须绿）
 
 ```bash

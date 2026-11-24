@@ -150,6 +150,8 @@ export type TeachStreamHandlers = {
   onDelta: (text: string) => void;
   /** 上一稿被内核拒绝，服务端正在重写；前端应丢弃当前草稿 */
   onRetry?: (attempt: number, reason: string) => void;
+  /** 讲解落库后的审计：可能"被引入但没声明"的概念词（只提示） */
+  onAudit?: (suspected: { name: string; why: string }[]) => void;
   onDone: (result: {
     status: string;
     explanation: string;
@@ -213,6 +215,12 @@ function handleBlock(block: string, handlers: TeachStreamHandlers): void {
     const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
     if (event === 'delta') {
       handlers.onDelta(String(payload.text ?? ''));
+    } else if (event === 'audit') {
+      const list = (payload.suspected as { name?: string; why?: string }[] | undefined) ?? [];
+      handlers.onAudit?.(
+        list.map((x) => ({ name: String(x.name ?? ''), why: String(x.why ?? '') }))
+          .filter((x) => x.name !== ''),
+      );
     } else if (event === 'retry') {
       handlers.onRetry?.(Number(payload.attempt ?? 0), String(payload.reason ?? ''));
     } else if (event === 'done') {

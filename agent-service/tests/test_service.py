@@ -278,3 +278,38 @@ def test_embed_endpoint_returns_vectors(monkeypatch) -> None:
     body = resp.json()
     assert body["dim"] == 4
     assert len(body["vectors"]) == 2
+
+
+# ---------- 术语审计（/v1/audit）----------
+
+def _audit_request() -> AgentRequest:
+    return AgentRequest.model_validate({
+        "request_id": str(uuid.uuid4()),
+        "role": "audit",
+        "facts": {
+            "term": {"name": "线程"},
+            "anchors": [{"name": "进程", "status": "confirmed"}],
+            "declared_terms": ["执行流"],
+            "audit_text": "线程由调度器分给 CPU；调度器决定谁先跑。",
+        },
+        "constraints": {},
+    })
+
+
+def test_audit_lists_undeclared_concepts() -> None:
+    reply = json.dumps({"suspected": [{"name": "调度器", "why": "作为一个独立机制被提到"}]},
+                       ensure_ascii=False)
+    resp = service.run(_audit_request(), FakeProvider([reply]))
+    assert resp.status == "ok"
+    assert resp.payload is not None
+    assert [s.name for s in resp.payload.suspected] == ["调度器"]
+    assert resp.trace is not None
+    assert resp.trace.prompt_version == "audit-system-v1"
+
+
+def test_audit_prompt_contains_declared_and_known() -> None:
+    system, user = service.build_user_prompt(_audit_request())
+    assert "已声明" in user and "执行流" in user
+    assert "进程" in user
+    assert "待审计的讲解" in user
+    assert "列普通词" in system and "不要" in system

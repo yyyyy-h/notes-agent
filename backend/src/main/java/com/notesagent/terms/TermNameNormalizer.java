@@ -57,6 +57,23 @@ public final class TermNameNormalizer {
         return s;
     }
 
+    /**
+     * 查重键：在 v1 归一化基础上再做**繁转简**。
+     *
+     * <p>用途：识别"幂等 / 冪等"这类只是字形不同的同一个概念。
+     * **不用于身份**（name_key 仍是唯一键）——所以不会影响历史数据。
+     */
+    public static String lookupKey(String raw) {
+        String base = normalizeV1(raw);
+        try {
+            return com.github.houbb.opencc4j.util.ZhConverterUtil.toSimple(base)
+                    .toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
+            // 转换失败就退回原键，不能因为字形库问题阻塞主流程
+            return base;
+        }
+    }
+
     /** 归一化后的键（当前用 v1）。 */
     public static String key(String raw) {
         return normalizeV1(raw);

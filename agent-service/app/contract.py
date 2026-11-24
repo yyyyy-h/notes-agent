@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-Role = Literal["proposer", "judge", "plan", "ask", "diagram"]
+Role = Literal["proposer", "judge", "plan", "ask", "audit", "diagram"]
 
 TermStatus = Literal[
     "unknown", "queued", "explained", "judging", "blocked",
@@ -50,6 +50,8 @@ class Facts(BaseModel):
     materials: list[Material] = Field(default_factory=list, max_length=8)
     restatement: str | None = Field(default=None, max_length=5000)
     question: str | None = Field(default=None, max_length=2000)
+    audit_text: str | None = Field(default=None, max_length=6000)
+    declared_terms: list[str] = Field(default_factory=list, max_length=10)
 
 
 class Constraints(BaseModel):
@@ -110,6 +112,15 @@ class Answer(BaseModel):
     new_terms: list[DeclaredTerm] = Field(default_factory=list, max_length=2)
 
 
+class SuspectedTerm(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    why: str | None = Field(default=None, max_length=200)
+
+
+class AuditResult(BaseModel):
+    suspected: list[SuspectedTerm] = Field(default_factory=list, max_length=5)
+
+
 class Usage(BaseModel):
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
@@ -131,7 +142,7 @@ class ErrorBody(BaseModel):
 class AgentResponse(BaseModel):
     request_id: uuid.UUID
     status: Literal["ok", "rejected", "unavailable"]
-    payload: Proposal | Judgement | PlanProposal | Answer | None = None
+    payload: Proposal | Judgement | PlanProposal | Answer | AuditResult | None = None
     error: ErrorBody | None = None
     usage: Usage | None = None
     trace: Trace | None = None

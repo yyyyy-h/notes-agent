@@ -89,6 +89,34 @@ public class TermRepository {
                 ownerId));
     }
 
+    /** 该用户全部名称（含已确认），用于"最长匹配"消歧。 */
+    /**
+     * 按"查重键"（繁转简后）找同一个概念的名称。
+     *
+     * <p>规模是"该用户的术语数"（几百级），在内存里比即可，不需要索引。
+     */
+    public java.util.Optional<UnconfirmedName> findByLookupKey(UUID ownerId, String lookupKey) {
+        for (UnconfirmedName n : listAllNames(ownerId)) {
+            if (TermNameNormalizer.lookupKey(n.display()).equals(lookupKey)) {
+                return java.util.Optional.of(n);
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    public List<UnconfirmedName> listAllNames(UUID ownerId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                "select n.display, n.name_key, n.term_id, t.status "
+                        + "from app.term_names n join app.terms t on t.id = n.term_id "
+                        + "where n.owner_id = ? and t.archived_at is null",
+                (rs, n) -> new UnconfirmedName(
+                        rs.getString("display"),
+                        rs.getString("name_key"),
+                        rs.getObject("term_id", UUID.class),
+                        rs.getString("status")),
+                ownerId));
+    }
+
     /** 未确认名称视图。 */
     public record UnconfirmedName(String display, String nameKey, UUID termId, String status) {
     }
