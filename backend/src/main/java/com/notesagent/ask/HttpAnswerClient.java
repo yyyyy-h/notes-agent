@@ -37,7 +37,8 @@ public class HttpAnswerClient implements AnswerPort {
     }
 
     @Override
-    public Answer ask(UUID ownerId, String termName, String question, int remainingBudget) {
+    public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
+                      String mode) {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", termName));
         facts.put("question", question);
@@ -47,7 +48,9 @@ public class HttpAnswerClient implements AnswerPort {
         body.put("role", "ask");
         body.put("locale", "zh-CN");
         body.put("facts", facts);
-        body.put("constraints", Map.of("max_new_terms", Math.max(0, remainingBudget)));
+        body.put("constraints", Map.of(
+                "max_new_terms", Math.max(0, remainingBudget),
+                "style", "deep".equals(mode) ? "deep" : "minimal"));
 
         try {
             String raw = restClient.post()

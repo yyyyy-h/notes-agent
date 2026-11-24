@@ -189,7 +189,8 @@
           "enum": [
             "minimal",
             "example_first",
-            "contrast"
+            "contrast",
+            "deep"
           ]
         },
         "max_explanation_chars": {

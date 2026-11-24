@@ -67,18 +67,28 @@ type Msg =
 
 const RECITATION_KEY = 'notes-agent.lastRecitation';
 
-/** 粗略判断是不是追问（确定性规则，避免每次都多花一次模型调用）。 */
-function looksLikeQuestion(text: string): boolean {
-  if (text.startsWith('问：') || text.startsWith('问:')) {
-    return true;
+type Intent = 'new_goal' | 'deep' | 'question' | 'restatement';
+
+/**
+ * 意图分类（确定性规则）。
+ *
+ * <p>关键：**"学完了"不等于"不能再问"**。之前的实现把 finished 之后的一切输入都当成
+ * 新目标去规划路径，导致"对 LightRAG 做一下展开"被当成新知识点——这就是它"不理人"的原因。
+ */
+function classify(text: string): Intent {
+  if (/^(我想学|我想了解|学一下|学习一下|教我|帮我讲|讲讲)\s*/.test(text)) {
+    return 'new_goal';
   }
-  if (text.startsWith('复述：') || text.startsWith('复述:')) {
-    return false;
+  if (/(展开|细讲|详细讲|深入|多说一点|展开讲|多讲讲)/.test(text)) {
+    return 'deep';
   }
   if (/[?？]\s*$/.test(text)) {
-    return true;
+    return 'question';
   }
-  return /(吗|什么|为什么|怎么|如何|是不是|能不能|可不可以|哪些|哪种|多少|区别|区别是|是什么意思|啥)/.test(text);
+  if (/(什么|为什么|怎么|如何|是不是|能不能|可不可以|哪些|哪种|多少|区别|是什么意思|啥|呢|吗)/.test(text)) {
+    return 'question';
+  }
+  return 'restatement';
 }
 
 /** 去掉"问：/复述："这类显式前缀。 */
@@ -120,6 +130,7 @@ export default function ChatView({
   );
   const [busy, setBusy] = useState(false);
   const [finished, setFinished] = useState(false);
+  const lastTermRef = useRef<string | null>(null);
   const seq = useRef(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -241,6 +252,9 @@ export default function ChatView({
   const refresh = useCallback(async (sessionId: string) => {
     const s = await getSession(sessionId);
     setSession(s);
+    if (s.currentTermId !== undefined) {
+      lastTermRef.current = s.currentTermId;
+    }
     setTerm(s.currentTermId !== undefined ? await getTerm(s.currentTermId) : null);
     return s;
   }, []);
@@ -420,7 +434,7 @@ export default function ChatView({
     const { currentTermId } = await refresh(sessionId);
     if (currentTermId === undefined) {
       setFinished(true);
-      say('system', '这个目标的全部前置都已确认，学习完成。', 'ok');
+      say('system', '这个目标的全部前置都已确认，学习完成。想深入了解，可以说「展开讲讲…」。', 'ok');
       return;
     }
 
@@ -489,7 +503,7 @@ export default function ChatView({
     const result = await nextStep(sessionId);
     if (result.completed) {
       setFinished(true);
-      say('system', '这个目标的全部前置都已确认，学习完成。', 'ok');
+      say('system', '这个目标的全部前置都已确认，学习完成。想深入了解，可以说「展开讲讲…」。', 'ok');
       return;
     }
     await enterCurrent(sessionId);
@@ -513,6 +527,19 @@ export default function ChatView({
     }
   }
 
+  /** 追问或展开：不推进状态，用 mode 区分深浅。 */
+  async function askAbout(termId: string, text: string, mode: 'brief' | 'deep') {
+    const result = await ask(termId, stripPrefix(text), mode);
+    const id = nextId();
+    setMsgs((prev) => [...prev, {
+      id, kind: 'agent', text: result.answer,
+      meta: result.newTerms.length > 0
+        ? `答疑引入新术语：${result.newTerms.join('、')}（已入队）`
+        : (mode === 'deep' ? '展开 · 不影响学习进度' : '答疑 · 不影响学习进度'),
+    } as Msg]);
+    persist('agent', result.answer, { meta: '答疑' });
+  }
+
   async function send() {
     const text = input.trim();
     if (text === '' || busy) {
@@ -522,24 +549,16 @@ export default function ChatView({
     say('user', text);
     setBusy(true);
     try {
-      if (finished || session === null) {
+      const intent = classify(text);
+      const contextTerm = session?.currentTermId ?? lastTermRef.current ?? undefined;
+
+      if (intent === 'new_goal' || contextTerm === undefined) {
         await askPlan(text);
-      } else if (looksLikeQuestion(text) && session.currentTermId !== undefined) {
-        // 追问：不推进状态，只回答
-        const result = await ask(session.currentTermId, stripPrefix(text));
-        const id = nextId();
-        setMsgs((prev) => [
-          ...prev,
-          {
-            id,
-            kind: 'agent',
-            text: result.answer,
-            meta: result.newTerms.length > 0
-              ? `答疑引入新术语：${result.newTerms.join('、')}（已入队）`
-              : '答疑 · 不影响学习进度',
-          } as Msg,
-        ]);
-        persist('agent', result.answer, { meta: '答疑' });
+      } else if (intent === 'deep' || intent === 'question') {
+        await askAbout(contextTerm, text, intent === 'deep' ? 'deep' : 'brief');
+      } else if (session === null) {
+        // 没有活动会话（例如刷新后）：能问到就把话问出去，不要沉默
+        await askAbout(contextTerm, text, 'brief');
       } else if (status === 'queued') {
         if (session.currentTermId !== undefined) {
           await doTeach(session.currentTermId);
@@ -583,7 +602,7 @@ export default function ChatView({
         const result = await nextStep(session.sessionId);
         if (result.completed) {
           setFinished(true);
-          say('system', '这个目标的全部前置都已确认，学习完成。', 'ok');
+          say('system', '这个目标的全部前置都已确认，学习完成。想深入了解，可以说「展开讲讲…」。', 'ok');
         } else {
           await enterCurrent(session.sessionId);
         }
@@ -591,6 +610,9 @@ export default function ChatView({
         await retryBlocked(session.currentTermId as string);
         say('system', '已回到待复述，可以再试一次。');
         await refresh(session.sessionId);
+      } else {
+        // 兜底：既不匹配复述/确认，也不是新目标 → 当成追问，绝不"不理人"
+        await askAbout(contextTerm, text, 'brief');
       }
     } catch (cause) {
       say('system', `出错了：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
@@ -848,6 +870,11 @@ export default function ChatView({
         {session !== null && (
           <button className="chip" disabled={busy} onClick={() => setInput('问：')}>
             问一个问题
+          </button>
+        )}
+        {(status === 'confirmed' || status === 'explained') && (
+          <button className="chip" disabled={busy} onClick={() => setInput('展开讲讲这个')}>
+            展开讲讲
           </button>
         )}
         {(status === 'queued' || status === 'explained') && (

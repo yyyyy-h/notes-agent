@@ -296,10 +296,10 @@ export const adoptNote = (noteId: string) =>
   }>(`/api/notes/${noteId}/adopt`, { method: 'POST' });
 
 /** 追问：答疑不改变学习状态。 */
-export const ask = (termId: string, question: string) =>
-  api<{ termId: string; status: string; answer: string; newTerms: string[] }>(
+export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = 'brief') =>
+  api<{ termId: string; status: string; answer: string; newTerms: string[]; mode: string }>(
     `/api/terms/${termId}/ask`,
-    { method: 'POST', body: JSON.stringify({ question }) },
+    { method: 'POST', body: JSON.stringify({ question, style: mode }) },
   );
 
 /** 自认掌握：判定未通过时，用户宣布自己会了（证据标记 self）。 */

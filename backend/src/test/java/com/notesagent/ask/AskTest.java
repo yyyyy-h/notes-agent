@@ -38,9 +38,13 @@ class AskTest {
         Answer next = new Answer("**实体**是文本里能指代某样东西的片段。", List.of());
         int calls = 0;
 
+        String lastMode = null;
+
         @Override
-        public Answer ask(UUID ownerId, String termName, String question, int remainingBudget) {
+        public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
+                          String mode) {
             calls++;
+            lastMode = mode;
             return next;
         }
     }
@@ -118,6 +122,22 @@ class AskTest {
     }
 
     @Test
+    @DisplayName("展开模式（style=deep）会透传到答疑端口")
+    void deepModeIsPassedThrough() throws Exception {
+        String token = login();
+        String id = explainedTerm(token, "答疑_deep");
+        stub.next = new AnswerPort.Answer("**结论** 展开讲。", List.of());
+
+        mvc.perform(post("/api/terms/" + id + "/ask")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"question\":\"展开讲讲\",\"style\":\"deep\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("deep"));
+        assertThat(stub.lastMode).isEqualTo("deep");
+    }
+
+    @Test
     @DisplayName("答疑里声明新术语会被入库并入队")
     void declaredTermsAreIntroduced() throws Exception {
         String token = login();
@@ -133,7 +153,7 @@ class AskTest {
     }
 
     @Test
-    @DisplayName("答疑里用了未声明且未确认的术语 → 409")
+    @DisplayName("答疑里用了未声明的术语 → 只给警告，仍然回答")
     void rejectsUndeclaredTerm() throws Exception {
         String token = login();
         // 造一个"已登记未解释"的词
@@ -151,8 +171,9 @@ class AskTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(APPLICATION_JSON)
                         .content("{\"question\":\"随便问问\"}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("TERM_UNDEFINED_USED"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.answer").isNotEmpty())
+                .andExpect(jsonPath("$.warnings[0]").exists());
     }
 
     @Test

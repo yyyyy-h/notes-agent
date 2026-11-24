@@ -40,7 +40,7 @@ public class AskService {
         this.budget = budget;
     }
 
-    public Map<String, Object> ask(UUID termId, String question) {
+    public Map<String, Object> ask(UUID termId, String question, String mode) {
         UUID ownerId = TenantContext.require();
         Term term = terms.findById(ownerId, termId)
                 .orElseThrow(() -> new ApiException(404, "TERM_NOT_FOUND", "术语不存在"));
@@ -52,9 +52,16 @@ public class AskService {
                 .map(StepRepository.OpenStep::newTermCount).orElse(0);
         int remaining = Math.max(0, budget.maxNewTermsPerSegment() - used);
 
-        AnswerPort.Answer answer = port.ask(ownerId, display, question, remaining);
+        String normalizedMode = "deep".equals(mode) ? "deep" : "brief";
+        AnswerPort.Answer answer = port.ask(ownerId, display, question, remaining, normalizedMode);
 
-        budget.checkBudget(used, answer.newTerms().size());
+        // 答疑是用户主动追问：预算/未定义词都降级为**警告**，不整段失败
+        List<String> warnings = new ArrayList<>();
+        int total = used + answer.newTerms().size();
+        if (total > budget.maxNewTermsPerSegment()) {
+            warnings.add("这段引入了 " + answer.newTerms().size() + " 个新术语，超过每段 "
+                    + budget.maxNewTermsPerSegment() + " 个的建议上限");
+        }
 
         // 声明的新术语照常入库并入队（答疑也受规则 3 约束）
         List<String> introduced = new ArrayList<>();
@@ -77,26 +84,30 @@ public class AskService {
                 allowed.add(name.nameKey());
             }
         }
-        checkUndeclaredTerms(ownerId, termId, answer.answer(), allowed);
+        warnings.addAll(undeclaredTerms(ownerId, termId, answer.answer(), allowed));
 
         return Map.of(
                 "termId", termId.toString(),
                 "status", "answered",
                 "answer", answer.answer(),
-                "newTerms", introduced);
+                "mode", normalizedMode,
+                "newTerms", introduced,
+                "warnings", warnings);
     }
 
-    private void checkUndeclaredTerms(UUID ownerId, UUID objectiveTermId, String text,
-                                      Set<String> allowedKeys) {
+    /** 收集"用了但没声明"的已登记术语：**返回警告**，不打断回答。 */
+    private List<String> undeclaredTerms(UUID ownerId, UUID objectiveTermId, String text,
+                                         Set<String> allowedKeys) {
+        List<String> out = new ArrayList<>();
         String lowered = text.toLowerCase(Locale.ROOT);
         for (TermRepository.UnconfirmedName name : terms.listUnconfirmedNames(ownerId)) {
             if (name.termId().equals(objectiveTermId) || allowedKeys.contains(name.nameKey())) {
                 continue;
             }
             if (lowered.contains(name.nameKey())) {
-                throw new ApiException(409, "TERM_UNDEFINED_USED",
-                        "答疑里使用了尚未解释的术语「" + name.display() + "」：请先入队并解释，或让它声明为新术语");
+                out.add("提到了尚未解释的术语「" + name.display() + "」");
             }
         }
+        return out;
     }
 }

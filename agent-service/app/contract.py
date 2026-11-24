@@ -58,7 +58,7 @@ class Facts(BaseModel):
 class Constraints(BaseModel):
     max_new_terms: int = Field(default=2, ge=0, le=5)
     forbidden_terms: list[str] = Field(default_factory=list, max_length=200)
-    style: Literal["minimal", "example_first", "contrast"] | None = None
+    style: Literal["minimal", "example_first", "contrast", "deep"] | None = None
     max_explanation_chars: int | None = Field(default=None, ge=80, le=4000)
 
 

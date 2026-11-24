@@ -12,7 +12,8 @@ import org.springframework.stereotype.Component;
 public class DisabledAnswerPort implements AnswerPort {
 
     @Override
-    public Answer ask(UUID ownerId, String termName, String question, int remainingBudget) {
+    public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
+                      String mode) {
         throw new ApiException(503, "AGENT_DISABLED",
                 "答疑未启用（需要 AGENT_ENABLED=true 且 agent-service 在运行）");
     }

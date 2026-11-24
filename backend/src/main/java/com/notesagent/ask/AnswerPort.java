@@ -13,5 +13,7 @@ public interface AnswerPort {
     record Answer(String answer, List<String> newTerms) {
     }
 
-    Answer ask(UUID ownerId, String termName, String question, int remainingBudget);
+    /** @param mode brief | deep */
+    Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
+               String mode);
 }

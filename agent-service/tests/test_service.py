@@ -233,7 +233,7 @@ def test_ask_ok() -> None:
     assert resp.payload is not None
     assert "实体" in resp.payload.answer
     assert resp.trace is not None
-    assert resp.trace.prompt_version == "ask-system-v1"
+    assert resp.trace.prompt_version == "ask-system-v2"
 
 
 def test_ask_prompt_puts_question_in_untrusted_zone() -> None:
@@ -313,3 +313,11 @@ def test_audit_prompt_contains_declared_and_known() -> None:
     assert "进程" in user
     assert "待审计的讲解" in user
     assert "列普通词" in system and "不要" in system
+
+
+def test_ask_deep_mode_reaches_prompt() -> None:
+    req = _ask_request().model_copy(update={
+        "constraints": _ask_request().constraints.model_copy(update={"style": "deep"})
+    })
+    _, user = service.build_user_prompt(req)
+    assert "deep（展开细讲）" in user
