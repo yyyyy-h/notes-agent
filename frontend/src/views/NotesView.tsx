@@ -161,7 +161,7 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
   const total = notebooks.reduce((sum, n) => sum + n.noteCount, 0) + unfiledCount;
 
   return (
-    <main className="app wide">
+    <main className="app wide notes-page">
       <div className="row space-between" style={{ marginBottom: 14 }}>
         <div>
           <div className="eyebrow">知识库</div>
