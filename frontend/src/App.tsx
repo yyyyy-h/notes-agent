@@ -102,7 +102,7 @@ export default function App() {
         busy={busy}
       />
 
-      <div className="main-pane">
+      <div className={`main-pane ${view === 'chat' ? '' : 'main-pane-scroll'}`}>
         <div className="topbar">
           <button
             className="ghost"

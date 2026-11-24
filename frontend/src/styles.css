@@ -1240,32 +1240,32 @@ button.ghost {
   font-size: 12px;
 }
 
-.note-editor-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
-  align-items: stretch;
+/* 单区域编辑器：铺满一列，内部自己滚 */
+.note-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-@media (max-width: 880px) {
-  .note-editor-split {
-    grid-template-columns: 1fr;
-  }
-}
-
-.note-preview {
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-2);
-  overflow: auto;
-}
-
-.note-preview-head {
+.note-mode-row .muted {
+  margin-left: auto;
   font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 8px;
+}
+
+.chip-active {
+  background: var(--accent-weak);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.note-body-preview {
+  padding: 14px;
+  background: var(--surface-2);
+  overflow-y: auto;
+}
+
+.note-body-preview > * {
+  max-width: 100%;
 }
 
 .upload-btn {
@@ -1273,4 +1273,14 @@ button.ghost {
   align-items: center;
   cursor: pointer;
   user-select: none;
+}
+
+/* 非聊天视图（笔记/图谱/术语库）允许整页滚动：
+   聊天视图自己管滚动，这些视图需要页面级滚动条。 */
+.main-pane-scroll {
+  overflow-y: auto;
+}
+
+.main-pane-scroll .app {
+  padding-bottom: 60px;
 }

@@ -39,6 +39,7 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [mode, setMode] = useState<'edit' | 'preview'>('edit');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   async function reload() {
@@ -287,25 +288,39 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
                 value={editing.title}
                 onChange={(e) => setEditing({ ...editing, title: e.target.value })}
               />
-              <div className="note-editor-split">
+              <div className="note-mode-row">
+                <button
+                  className={`chip ${mode === 'edit' ? 'chip-active' : ''}`}
+                  onClick={() => setMode('edit')}
+                >
+                  编辑
+                </button>
+                <button
+                  className={`chip ${mode === 'preview' ? 'chip-active' : ''}`}
+                  onClick={() => setMode('preview')}
+                >
+                  预览
+                </button>
+                <span className="muted">{uploading ? '图片上传中…' : '可直接 Ctrl+V 粘贴截图'}</span>
+              </div>
+              {mode === 'edit' ? (
                 <textarea
                   ref={textareaRef}
                   className="note-body-input"
                   placeholder={'正文（markdown）。可以直接 Ctrl+V 粘贴截图。'}
-                  rows={20}
                   value={editing.body}
                   onChange={(e) => setEditing({ ...editing, body: e.target.value })}
                   onPaste={(e) => void onPaste(e)}
                 />
-                <div className="note-preview">
-                  <div className="note-preview-head">预览</div>
+              ) : (
+                <div className="note-body-input note-body-preview">
                   {editing.body.trim() === '' ? (
-                    <p className="muted">这里会实时显示渲染结果</p>
+                    <span className="muted">还没有内容</span>
                   ) : (
                     <Markdown text={editing.body} />
                   )}
                 </div>
-              </div>
+              )}
               <div className="row space-between">
                 <span className="muted">
                   {uploading ? '图片上传中…' : '支持 markdown；粘贴截图会自动上传'}
