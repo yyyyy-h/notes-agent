@@ -58,7 +58,6 @@ public class TermStateMachine {
         if (!states.transition(ownerId, termId, "queued", "explained")) {
             throw new ApiException(409, "INVALID_TRANSITION", "状态已被并发修改，请刷新");
         }
-        states.dequeueIfQueued(ownerId, termId);
         return stateOf(termId, "explained");
     }
 

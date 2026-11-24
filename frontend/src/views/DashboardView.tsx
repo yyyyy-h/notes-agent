@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { createTerm, enqueueTerm, listTerms, type Term } from '../api/client';
+import { createTerm, listTerms, type Term } from '../api/client';
 
 /** 术语库：管理术语（建、查状态、入队）。学习入口在聊天里。 */
 export default function DashboardView({ onBack }: { onBack: () => void }) {
@@ -48,7 +48,7 @@ export default function DashboardView({ onBack }: { onBack: () => void }) {
       </div>
 
       <p className="hint">
-        这里只管理术语。学习请回到对话里说一句「我想学 XXX」，Agent 会开始讲解。
+        这里只管理术语。入队是**自动**的：Agent 在讲解里引入的新词会自动进入待解释队列，不需要手动点。学习请回到对话里说「我想学 XXX」。
       </p>
 
       <section className="card">
@@ -93,14 +93,7 @@ export default function DashboardView({ onBack }: { onBack: () => void }) {
                   <strong>{canonical}</strong>
                   <span className={`badge status-${term.status}`}>{term.status}</span>
                 </div>
-                <div className="term-actions">
-                  <button
-                    disabled={busy || term.status !== 'unknown'}
-                    onClick={() => run(async () => enqueueTerm(term.id))}
-                  >
-                    入队
-                  </button>
-                </div>
+
               </li>
             );
           })}

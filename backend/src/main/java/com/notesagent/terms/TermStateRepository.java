@@ -59,10 +59,4 @@ public class TermStateRepository {
     }
 
     /** 把该术语从待解释队列里移出（解释完成时调用）。 */
-    public void dequeueIfQueued(UUID ownerId, UUID termId) {
-        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "update app.term_queue set popped_at = now() "
-                        + "where owner_id = ? and term_id = ? and popped_at is null",
-                ownerId, termId));
-    }
 }

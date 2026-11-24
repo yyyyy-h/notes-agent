@@ -215,51 +215,44 @@ class TermModelTest {
     // ---------- 队列 ----------
 
     @Test
-    @DisplayName("队列：入队顺序持久化，重复入队拒绝，出队按队首")
-    void queueBehaviour() throws Exception {
+    @DisplayName("队列是派生视图：入队=置为 queued，解释后自动离开队列")
+    void queueIsDerivedFromStatus() throws Exception {
         String token = login(newUsername("q1"));
         String first = createTerm(token, "先入队");
         String second = createTerm(token, "后入队");
 
         mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
                         .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(first)))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("queued"));
         mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
                         .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(second)))
                 .andExpect(status().isOk());
 
-        // 重复入队
+        // 重复入队被拒
         mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
                         .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(first)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("QUEUE_DUPLICATE"));
 
-        // 顺序
+        // 队列 = status='queued' 的术语，按创建时间
         mvc.perform(get("/api/queue").header("Authorization", "Bearer " + token))
                 .andExpect(jsonPath("$.total").value(2))
                 .andExpect(jsonPath("$.items[0].termId").value(first))
                 .andExpect(jsonPath("$.items[1].termId").value(second));
 
-        // 出队一次 → 剩 1 条，且是后入队那个
-        mvc.perform(post("/api/queue/pop").header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.termId").value(first));
-
+        // 解释后自动离开队列（不再需要显式出队）
+        mvc.perform(post("/api/terms/" + first + "/explain")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"text\":\"讲一讲\",\"newTerms\":[]}"))
+                .andExpect(status().isOk());
         mvc.perform(get("/api/queue").header("Authorization", "Bearer " + token))
                 .andExpect(jsonPath("$.total").value(1))
                 .andExpect(jsonPath("$.items[0].termId").value(second));
     }
 
-    @Test
-    @DisplayName("空队列出队 → 404 QUEUE_EMPTY")
-    void emptyQueuePop() throws Exception {
-        String token = login(newUsername("q2"));
-        mvc.perform(post("/api/queue/pop").header("Authorization", "Bearer " + token))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("QUEUE_EMPTY"));
-    }
-
-    // ---------- 隔离 ----------
+// ---------- 隔离 ----------
 
     @Test
     @DisplayName("术语同样受租户隔离：B 看不到 A 的术语，也不能拿 A 的术语建边")

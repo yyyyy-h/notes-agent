@@ -32,11 +32,6 @@ public class QueueController {
         return queue.enqueue(request.termId());
     }
 
-    @PostMapping("/pop")
-    public Map<String, Object> pop() {
-        return queue.popHead();
-    }
-
     @GetMapping
     public Map<String, Object> list() {
         List<Map<String, Object>> items = queue.list();
