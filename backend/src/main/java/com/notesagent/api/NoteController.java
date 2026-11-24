@@ -88,6 +88,9 @@ public class NoteController {
         m.put("id", note.id().toString());
         m.put("title", note.title());
         m.put("body", note.body());
+        m.put("status", note.status());
+        m.put("source", note.source());
+        m.put("termId", note.termId() == null ? null : note.termId().toString());
         m.put("createdAt", note.createdAt().toString());
         m.put("updatedAt", note.updatedAt().toString());
         return m;

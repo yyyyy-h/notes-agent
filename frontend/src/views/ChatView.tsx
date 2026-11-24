@@ -102,10 +102,12 @@ export default function ChatView({
   conversationId,
   onConversationTouched,
   onOpenTerms,
+  onOpenNotes,
 }: {
   conversationId: string | null;
   onConversationTouched: () => void;
   onOpenTerms: () => void;
+  onOpenNotes: () => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
@@ -620,9 +622,14 @@ export default function ChatView({
             {term !== null && <span className={`badge status-${status}`}>{status}</span>}
           </div>
         </div>
-        <button className="ghost" onClick={onOpenTerms}>
-          术语库
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          <button className="ghost" onClick={onOpenNotes}>
+            笔记
+          </button>
+          <button className="ghost" onClick={onOpenTerms}>
+            术语库
+          </button>
+        </div>
       </header>
 
       <div className="chat-scroll">

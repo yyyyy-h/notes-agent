@@ -9,6 +9,9 @@ public record Note(
         UUID ownerId,
         String title,
         String body,
+        String status,
+        String source,
+        UUID termId,
         Instant createdAt,
         Instant updatedAt,
         Instant deletedAt) {

@@ -9,6 +9,7 @@ import ChatView from './views/ChatView';
 import ConversationSidebar from './views/ConversationSidebar';
 import DashboardView from './views/DashboardView';
 import LoginView from './views/LoginView';
+import NotesView from './views/NotesView';
 
 /**
  * 应用外壳：左侧对话列表 + 右侧聊天。术语库是它的管理视图。
@@ -17,7 +18,7 @@ import LoginView from './views/LoginView';
  */
 export default function App() {
   const [loggedIn, setLoggedIn] = useState(getToken() !== null);
-  const [view, setView] = useState<'chat' | 'terms'>('chat');
+  const [view, setView] = useState<'chat' | 'terms' | 'notes'>('chat');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -114,12 +115,15 @@ export default function App() {
         </div>
         {view === 'terms' ? (
           <DashboardView onBack={() => setView('chat')} />
+        ) : view === 'notes' ? (
+          <NotesView onBack={() => setView('chat')} />
         ) : (
           <ChatView
             key={currentId ?? 'none'}
             conversationId={currentId}
             onConversationTouched={() => void reload()}
             onOpenTerms={() => setView('terms')}
+            onOpenNotes={() => setView('notes')}
           />
         )}
       </div>

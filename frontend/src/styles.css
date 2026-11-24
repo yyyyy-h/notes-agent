@@ -982,3 +982,33 @@ button.ghost {
   flex: 1;
   margin-top: 0;
 }
+
+.note-item {
+  display: block !important;
+  padding: 12px 0;
+}
+
+.note-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.note-source {
+  font-size: 12px;
+}
+
+.note-toggle {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.note-body {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}

@@ -405,3 +405,19 @@ export const appendMessage = (
 
 export const deleteConversation = (conversationId: string) =>
   api<void>(`/api/conversations/${conversationId}`, { method: 'DELETE' });
+
+
+// ---------- 笔记 ----------
+
+export type NoteItem = {
+  id: string;
+  title: string;
+  body: string;
+  status: 'draft' | 'active';
+  source: 'user' | 'agent';
+  termId: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const listNotes = () => api<{ items: NoteItem[]; total: number }>('/api/notes');

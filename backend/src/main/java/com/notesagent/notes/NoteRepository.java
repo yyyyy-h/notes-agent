@@ -78,7 +78,8 @@ public class NoteRepository {
     public Optional<Note> findById(UUID ownerId, UUID noteId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> {
             List<Note> rows = jdbc.query(
-                    "select id, owner_id, title, body, created_at, updated_at, deleted_at "
+                    "select id, owner_id, title, body, status, source, term_id, "
+                            + "created_at, updated_at, deleted_at "
                             + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
                     NoteRepository::mapRow, noteId, ownerId);
             return rows.stream().findFirst();
@@ -87,7 +88,8 @@ public class NoteRepository {
 
     public List<Note> list(UUID ownerId, int limit) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                "select id, owner_id, title, body, created_at, updated_at, deleted_at "
+                "select id, owner_id, title, body, status, source, term_id, "
+                        + "created_at, updated_at, deleted_at "
                         + "from app.notes where owner_id = ? and deleted_at is null "
                         + "order by updated_at desc limit ?",
                 NoteRepository::mapRow, ownerId, limit));
@@ -115,6 +117,9 @@ public class NoteRepository {
                 rs.getObject("owner_id", UUID.class),
                 rs.getString("title"),
                 rs.getString("body"),
+                rs.getString("status"),
+                rs.getString("source"),
+                rs.getObject("term_id", UUID.class),
                 rs.getTimestamp("created_at").toInstant(),
                 rs.getTimestamp("updated_at").toInstant(),
                 rs.getTimestamp("deleted_at") == null ? null : rs.getTimestamp("deleted_at").toInstant());
