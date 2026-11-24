@@ -27,7 +27,8 @@ public class NoteController {
 
     public record CreateNoteRequest(
             @NotBlank @Size(max = 200) String title,
-            @Size(max = 100000) String body) {
+            @Size(max = 100000) String body,
+            String notebookId) {
     }
 
     public record UpdateNoteRequest(
@@ -48,12 +49,20 @@ public class NoteController {
 
     @PostMapping
     public Map<String, Object> create(@Valid @RequestBody CreateNoteRequest request) {
-        return toJson(notes.create(request.title(), request.body()));
+        UUID notebook = request.notebookId() == null || request.notebookId().isBlank()
+                ? null : UUID.fromString(request.notebookId());
+        return toJson(notes.create(request.title(), request.body(), notebook));
     }
 
     @GetMapping
-    public Map<String, Object> list() {
-        List<Map<String, Object>> items = notes.list().stream().map(NoteController::toJson).toList();
+    public Map<String, Object> list(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) String notebookId,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Boolean unfiled) {
+        boolean unfiledOnly = Boolean.TRUE.equals(unfiled);
+        UUID notebook = notebookId == null || notebookId.isBlank()
+                ? null : UUID.fromString(notebookId);
+        List<Map<String, Object>> items =
+                notes.list(notebook, unfiledOnly).stream().map(NoteController::toJson).toList();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("items", items);
         body.put("total", items.size());
@@ -64,6 +73,17 @@ public class NoteController {
     @PostMapping("/{id}/adopt")
     public Map<String, Object> adopt(@PathVariable UUID id) {
         return adopts.adopt(id);
+    }
+
+    /** 把笔记移到另一个笔记本（notebookId 为空表示未分类）。 */
+    @PatchMapping("/{id}/notebook")
+    public Map<String, Object> move(@PathVariable UUID id,
+                                    @RequestBody Map<String, String> body) {
+        String raw = body.get("notebookId");
+        UUID notebook = raw == null || raw.isBlank() ? null : UUID.fromString(raw);
+        notes.move(id, notebook);
+        return Map.of("id", id.toString(),
+                "notebookId", notebook == null ? "" : notebook.toString());
     }
 
     @GetMapping("/{id}")
@@ -91,6 +111,7 @@ public class NoteController {
         m.put("status", note.status());
         m.put("source", note.source());
         m.put("termId", note.termId() == null ? null : note.termId().toString());
+        m.put("notebookId", note.notebookId() == null ? null : note.notebookId().toString());
         m.put("createdAt", note.createdAt().toString());
         m.put("updatedAt", note.updatedAt().toString());
         return m;

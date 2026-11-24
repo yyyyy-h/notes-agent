@@ -465,17 +465,49 @@ export type NoteItem = {
   status: 'draft' | 'active';
   source: 'user' | 'agent';
   termId: string | null;
+  notebookId: string | null;
   createdAt: string;
   updatedAt: string;
 };
 
-export const listNotes = () => api<{ items: NoteItem[]; total: number }>('/api/notes');
+export type Notebook = { id: string; name: string; noteCount: number };
+
+/** 笔记列表：可按笔记本过滤（unfiled 只看未分类）。 */
+export const listNotes = (filter?: { notebookId?: string; unfiled?: boolean }) => {
+  const params = new URLSearchParams();
+  if (filter?.notebookId !== undefined) {
+    params.set('notebookId', filter.notebookId);
+  }
+  if (filter?.unfiled === true) {
+    params.set('unfiled', 'true');
+  }
+  const qs = params.toString();
+  return api<{ items: NoteItem[]; total: number }>(`/api/notes${qs === '' ? '' : `?${qs}`}`);
+};
+
+export const listNotebooks = () =>
+  api<{ items: Notebook[]; unfiledCount: number }>('/api/notebooks');
+
+export const createNotebook = (name: string) =>
+  api<Notebook>('/api/notebooks', { method: 'POST', body: JSON.stringify({ name }) });
+
+export const renameNotebook = (id: string, name: string) =>
+  api<Notebook>(`/api/notebooks/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+
+export const deleteNotebook = (id: string) =>
+  api<{ deleted: boolean }>(`/api/notebooks/${id}`, { method: 'DELETE' });
+
+export const moveNote = (id: string, notebookId: string | null) =>
+  api<{ id: string; notebookId: string }>(`/api/notes/${id}/notebook`, {
+    method: 'PATCH',
+    body: JSON.stringify({ notebookId: notebookId ?? '' }),
+  });
 
 /** 手写笔记：新建 / 修改。 */
-export const createNote = (title: string, body: string) =>
+export const createNote = (title: string, body: string, notebookId?: string | null) =>
   api<NoteItem>('/api/notes', {
     method: 'POST',
-    body: JSON.stringify({ title, body }),
+    body: JSON.stringify({ title, body, notebookId: notebookId ?? null }),
   });
 
 export const updateNote = (id: string, title: string, body: string) =>

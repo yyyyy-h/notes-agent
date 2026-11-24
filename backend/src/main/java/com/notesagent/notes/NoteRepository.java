@@ -34,9 +34,15 @@ public class NoteRepository {
     }
 
     public void insert(UUID id, UUID ownerId, String title, String body) {
+        insert(id, ownerId, title, body, null);
+    }
+
+    /** 指定笔记本（null = 未分类）。 */
+    public void insert(UUID id, UUID ownerId, String title, String body, UUID notebookId) {
         tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "insert into app.notes (id, owner_id, title, body) values (?, ?, ?, ?)",
-                id, ownerId, title, body));
+                "insert into app.notes (id, owner_id, title, body, notebook_id) "
+                        + "values (?, ?, ?, ?, ?)",
+                id, ownerId, title, body, notebookId));
     }
 
     /** Agent 草稿：带溯源与抽取结果（采用时才用）。 */
@@ -78,7 +84,7 @@ public class NoteRepository {
     public Optional<Note> findById(UUID ownerId, UUID noteId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> {
             List<Note> rows = jdbc.query(
-                    "select id, owner_id, title, body, status, source, term_id, "
+                    "select id, owner_id, title, body, status, source, term_id, notebook_id, "
                             + "created_at, updated_at, deleted_at "
                             + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
                     NoteRepository::mapRow, noteId, ownerId);
@@ -87,12 +93,30 @@ public class NoteRepository {
     }
 
     public List<Note> list(UUID ownerId, int limit) {
-        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                "select id, owner_id, title, body, status, source, term_id, "
+        return list(ownerId, limit, null, false);
+    }
+
+    /**
+     * @param notebookId 指定笔记本
+     * @param unfiledOnly 只看"未分类"（与 notebookId 互斥）
+     */
+    public List<Note> list(UUID ownerId, int limit, UUID notebookId, boolean unfiledOnly) {
+        StringBuilder sql = new StringBuilder(
+                "select id, owner_id, title, body, status, source, term_id, notebook_id, "
                         + "created_at, updated_at, deleted_at "
-                        + "from app.notes where owner_id = ? and deleted_at is null "
-                        + "order by updated_at desc limit ?",
-                NoteRepository::mapRow, ownerId, limit));
+                        + "from app.notes where owner_id = ? and deleted_at is null ");
+        if (unfiledOnly) {
+            sql.append("and notebook_id is null ");
+        } else if (notebookId != null) {
+            sql.append("and notebook_id = ? ");
+        }
+        sql.append("order by updated_at desc limit ?");
+
+        Object[] args = unfiledOnly || notebookId == null
+                ? new Object[]{ownerId, limit}
+                : new Object[]{ownerId, notebookId, limit};
+        return tenantJdbc.inTenant(ownerId,
+                jdbc -> jdbc.query(sql.toString(), NoteRepository::mapRow, args));
     }
 
     /** @return 受影响行数；0 表示不存在或不属于该用户 */
@@ -104,6 +128,13 @@ public class NoteRepository {
     }
 
     /** 软删除。@return 受影响行数 */
+    public int moveToNotebook(UUID ownerId, UUID noteId, UUID notebookId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "update app.notes set notebook_id = ?, updated_at = now() "
+                        + "where id = ? and owner_id = ? and deleted_at is null",
+                notebookId, noteId, ownerId));
+    }
+
     public int softDelete(UUID ownerId, UUID noteId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
                 "update app.notes set deleted_at = now(), updated_at = now() "
@@ -120,6 +151,7 @@ public class NoteRepository {
                 rs.getString("status"),
                 rs.getString("source"),
                 rs.getObject("term_id", UUID.class),
+                rs.getObject("notebook_id", UUID.class),
                 rs.getTimestamp("created_at").toInstant(),
                 rs.getTimestamp("updated_at").toInstant(),
                 rs.getTimestamp("deleted_at") == null ? null : rs.getTimestamp("deleted_at").toInstant());

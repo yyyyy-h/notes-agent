@@ -23,11 +23,16 @@ public class NoteService {
         this.notes = notes;
     }
 
-    public Note create(String title, String body) {
+    public Note create(String title, String body, java.util.UUID notebookId) {
         UUID ownerId = TenantContext.require();
         UUID id = UUID.randomUUID();
-        notes.insert(id, ownerId, title, body == null ? "" : body);
+        notes.insert(id, ownerId, title, body == null ? "" : body, notebookId);
         return notes.findById(ownerId, id).orElseThrow(() -> notFound());
+    }
+
+    public List<Note> list(UUID notebookId, boolean unfiledOnly) {
+        UUID ownerId = TenantContext.require();
+        return notes.list(ownerId, 200, notebookId, unfiledOnly);
     }
 
     public List<Note> list() {
@@ -48,6 +53,13 @@ public class NoteService {
             throw notFound();
         }
         return notes.findById(ownerId, id).orElseThrow(NoteService::notFound);
+    }
+
+    public void move(UUID id, UUID notebookId) {
+        UUID ownerId = TenantContext.require();
+        if (notes.moveToNotebook(ownerId, id, notebookId) == 0) {
+            throw new com.notesagent.api.ApiException(404, "NOTE_NOT_FOUND", "笔记不存在");
+        }
     }
 
     public void delete(UUID id) {

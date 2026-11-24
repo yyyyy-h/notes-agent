@@ -12,6 +12,7 @@ public record Note(
         String status,
         String source,
         UUID termId,
+        UUID notebookId,
         Instant createdAt,
         Instant updatedAt,
         Instant deletedAt) {
