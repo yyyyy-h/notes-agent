@@ -314,4 +314,18 @@ class TermModelTest {
         assertThat(objectMapper.readTree(r.getResponse().getContentAsString())
                 .get("names").toString()).contains("冪等");
     }
+
+    @Test
+    @DisplayName("从一句话里认出已有术语（对LightRAG做一下展开 → LightRAG）")
+    void resolveFromSentence() throws Exception {
+        String token = login(newUsername("rs1"));
+        String lightrag = createTerm(token, "LightRAG");
+        createTerm(token, "RAG");
+
+        mvc.perform(get("/api/terms/resolve").param("text", "对LightRAG做一下展开")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.display").value("LightRAG"))
+                .andExpect(jsonPath("$.termId").value(lightrag));
+    }
 }

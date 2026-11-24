@@ -373,6 +373,20 @@ export const listMessages = (conversationId: string) =>
     `/api/conversations/${conversationId}/messages`,
   );
 
+/** 从一句话里认出已有术语（确定性，不调模型） */
+export async function resolveTerm(text: string): Promise<{ termId: string; display: string; status: string } | null> {
+  try {
+    return await api<{ termId: string; display: string; status: string }>(
+      `/api/terms/resolve?text=${encodeURIComponent(text)}`,
+    );
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export type ConversationDetail = {
   id: string;
   title: string;

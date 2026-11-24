@@ -3,6 +3,7 @@ package com.notesagent.api;
 import com.notesagent.terms.Term;
 import com.notesagent.notes.NoteDraftService;
 import com.notesagent.terms.TermMergeService;
+import com.notesagent.terms.TermResolveService;
 import com.notesagent.terms.TermService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -38,12 +39,14 @@ public class TermController {
     private final TermService terms;
     private final TermMergeService merges;
     private final NoteDraftService noteDrafts;
+    private final TermResolveService resolver;
 
     public TermController(TermService terms, TermMergeService merges,
-                          NoteDraftService noteDrafts) {
+                          NoteDraftService noteDrafts, TermResolveService resolver) {
         this.terms = terms;
         this.merges = merges;
         this.noteDrafts = noteDrafts;
+        this.resolver = resolver;
     }
 
     @PostMapping
@@ -83,6 +86,22 @@ public class TermController {
     @GetMapping("/{id}")
     public Map<String, Object> get(@PathVariable UUID id) {
         return toJson(terms.get(id));
+    }
+
+    /** 从一句话里认出已有术语（"对LightRAG做一下展开" → LightRAG）。 */
+    @GetMapping("/resolve")
+    public Map<String, Object> resolve(
+            @org.springframework.web.bind.annotation.RequestParam String text) {
+        return resolver.resolve(text)
+                .map(n -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("termId", n.termId().toString());
+                    m.put("display", n.display());
+                    m.put("status", n.status());
+                    return m;
+                })
+                .orElseThrow(() -> new com.notesagent.api.ApiException(
+                        404, "TERM_NOT_FOUND", "没认出这句话里指向哪个已有术语"));
     }
 
     /** 按名字查（聊天入口用）。未找到返回 404。 */

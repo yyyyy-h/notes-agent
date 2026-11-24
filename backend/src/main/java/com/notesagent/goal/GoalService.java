@@ -80,6 +80,7 @@ public class GoalService {
         }
 
         PlanPort.Plan plan = planPort.propose(ownerId, raw, existing, existingEdges);
+        plan = dropMasteredPrerequisites(plan, ownerId);
         validate(plan);
         return plan;
     }
@@ -101,6 +102,7 @@ public class GoalService {
             t.names().stream().filter(Term.Name::canonical).findFirst()
                     .ifPresent(n -> existing.add(new PlanPort.TermRef(n.display(), t.status())));
         }
+        plan = dropMasteredPrerequisites(plan, ownerId);
         validate(plan);
 
         Map<String, UUID> ids = new LinkedHashMap<>();
@@ -144,6 +146,58 @@ public class GoalService {
                 "nodes", ids.entrySet().stream()
                         .map(e -> Map.of("nameKey", e.getKey(), "id", e.getValue().toString()))
                         .toList());
+    }
+
+    /**
+     * 去掉"已经掌握（或本来就会）"的前置节点。
+     *
+     * <p>模型偶尔仍会把已掌握的概念列成前置（提示词只是软约束）。
+     * 这里用内核的确定性事实过滤：**已掌握的不再教**。
+     * 目标是必须保留的（否则路径没意义）。
+     */
+    private PlanPort.Plan dropMasteredPrerequisites(PlanPort.Plan plan, UUID ownerId) {
+        if (plan == null || plan.nodes() == null) {
+            return plan;
+        }
+        String goalKey = TermNameNormalizer.key(plan.goal() == null ? "" : plan.goal());
+
+        java.util.Map<String, String> statusByKey = new java.util.HashMap<>();
+        for (Term t : terms.list(ownerId, 500)) {
+            String display = t.names().stream().filter(Term.Name::canonical)
+                    .map(Term.Name::display).findFirst().orElse(null);
+            if (display != null) {
+                statusByKey.put(TermNameNormalizer.key(display), t.status());
+            }
+        }
+
+        java.util.Set<String> drop = new java.util.HashSet<>();
+        for (PlanPort.Node node : plan.nodes()) {
+            String key = TermNameNormalizer.key(node.name());
+            if (key.equals(goalKey)) {
+                continue;
+            }
+            String status = statusByKey.get(key);
+            if ("confirmed".equals(status) || "declared_known".equals(status)) {
+                drop.add(key);
+            }
+        }
+        if (drop.isEmpty()) {
+            return plan;
+        }
+
+        List<PlanPort.Node> nodes = plan.nodes().stream()
+                .filter(n -> !drop.contains(TermNameNormalizer.key(n.name())))
+                .toList();
+        List<PlanPort.Edge> edges = (plan.edges() == null ? List.<PlanPort.Edge>of() : plan.edges())
+                .stream()
+                .filter(e -> !drop.contains(TermNameNormalizer.key(e.from()))
+                        && !drop.contains(TermNameNormalizer.key(e.to())))
+                .toList();
+        List<String> order = (plan.order() == null ? List.<String>of() : plan.order()).stream()
+                .filter(n -> !drop.contains(TermNameNormalizer.key(n)))
+                .toList();
+
+        return new PlanPort.Plan(plan.goal(), nodes, edges, order, plan.rationale());
     }
 
     // ---------- 校验 ----------

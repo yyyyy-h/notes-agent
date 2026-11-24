@@ -9,6 +9,7 @@ import {
   getConversation,
   getSimilar,
   lookupTerm,
+  resolveTerm,
   mergeTerm,
   listMessages,
   patchStudyState,
@@ -552,6 +553,16 @@ export default function ChatView({
       const intent = classify(text);
       const contextTerm = session?.currentTermId ?? lastTermRef.current ?? undefined;
 
+      if (intent !== 'new_goal' && contextTerm === undefined) {
+        // 没有活动会话（例如刷新后）：先从这句话里认出已有术语
+        const found = await resolveTerm(text);
+        if (found !== null) {
+          lastTermRef.current = found.termId;
+          await askAbout(found.termId, text, intent === 'deep' ? 'deep' : 'brief');
+          return;
+        }
+      }
+
       if (intent === 'new_goal' || contextTerm === undefined) {
         await askPlan(text);
       } else if (intent === 'deep' || intent === 'question') {
@@ -770,7 +781,9 @@ export default function ChatView({
               <div key={m.id} className="msg msg-agent">
                 <div className="avatar">A</div>
                 <div className="msg-body plan-card">
-                  <div className="plan-head">为了学会「{m.goal}」，建议按这个顺序：</div>
+                  <div className="plan-head">
+                    为了学会「{m.plan.goal || m.goal}」，建议按这个顺序：
+                  </div>
                   <PlanGraph plan={m.plan} />
                   <ol className="plan-order">
                     {m.plan.order.map((name, i) => {

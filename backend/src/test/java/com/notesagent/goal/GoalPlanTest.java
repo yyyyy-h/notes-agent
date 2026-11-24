@@ -223,4 +223,38 @@ class GoalPlanTest {
                 .isInstanceOf(ApiException.class)
                 .hasFieldOrPropertyWithValue("code", "AGENT_DISABLED");
     }
+
+    @Test
+    @DisplayName("已掌握的前置会被内核过滤掉（不再重复教）")
+    void masteredPrerequisiteIsDropped() throws Exception {
+        String token = login();
+        // 「重试」自认掌握
+        MvcResult mk = mvc.perform(post("/api/terms").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON).content("{\"name\":\"重试\"}"))
+                .andExpect(status().isOk()).andReturn();
+        String retry = objectMapper.readTree(mk.getResponse().getContentAsString()).get("id").asText();
+        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(retry)));
+        mvc.perform(post("/api/terms/" + retry + "/explain").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"text\":\"讲解\",\"newTerms\":[]}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/terms/" + retry + "/self-confirm")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        // 模型仍把「重试」列为前置
+        stub.next = new PlanPort.Plan("幂等",
+                List.of(new PlanPort.Node("重试", "confirmed", "已经会了"),
+                        new PlanPort.Node("幂等", "unknown", "目标")),
+                List.of(new PlanPort.Edge("重试", "幂等", "prerequisite", "先懂重试")),
+                List.of("重试", "幂等"), "重试是前提");
+
+        mvc.perform(post("/api/goals/propose").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON).content("{\"goal\":\"幂等\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.plan.order.length()").value(1))
+                .andExpect(jsonPath("$.plan.order[0]").value("幂等"))
+                .andExpect(jsonPath("$.plan.edges.length()").value(0));
+    }
 }
