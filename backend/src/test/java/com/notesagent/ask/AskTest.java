@@ -154,4 +154,29 @@ class AskTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("TERM_UNDEFINED_USED"));
     }
+
+    @Test
+    @DisplayName("问的是某个未掌握的术语时，回答里出现它不算违规（误伤修复）")
+    void askingAboutTheTermItselfIsAllowed() throws Exception {
+        String token = login();
+        // 造一个"已入队但未解释"的三次握手
+        MvcResult r = mvc.perform(post("/api/terms").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON).content("{\"name\":\"三次握手\"}"))
+                .andExpect(status().isOk()).andReturn();
+        String shaking = objectMapper.readTree(r.getResponse().getContentAsString()).get("id").asText();
+        mvc.perform(post("/api/queue").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content("{\"termId\":\"%s\"}".formatted(shaking)));
+
+        String id = explainedTerm(token, "答疑_自问自答");
+        // 回答里出现了被问的那个词
+        stub.next = new AnswerPort.Answer("三次握手是建立连接时交换初始序号的三步过程。", List.of());
+
+        mvc.perform(post("/api/terms/" + id + "/ask")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"question\":\"什么是三次握手\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.answer").value(
+                        org.hamcrest.Matchers.containsString("三次握手")));
+    }
 }

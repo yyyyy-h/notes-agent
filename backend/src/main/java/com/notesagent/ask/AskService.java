@@ -63,12 +63,21 @@ public class AskService {
             introduced.add(name);
         }
 
-        // 回答里若用了"库里未确认又没声明"的词，仍然拒绝（避免答疑绕过规则 3）
-        Set<String> declared = new LinkedHashSet<>();
+        // 允许出现的词：① 被学的目标术语 ② 本次声明的新术语 ③ **问题本身提到的术语**
+        // ③ 很关键：问"什么是三次握手"，回答里必然出现"三次握手"，
+        //    这不是"使用了未解释的术语"，而是"正在解释被问的那个词"。
+        Set<String> allowed = new LinkedHashSet<>();
+        allowed.add(TermNameNormalizer.key(display));
         for (String name : answer.newTerms()) {
-            declared.add(TermNameNormalizer.key(name));
+            allowed.add(TermNameNormalizer.key(name));
         }
-        checkUndeclaredTerms(ownerId, termId, answer.answer(), declared);
+        String loweredQuestion = question.toLowerCase(Locale.ROOT);
+        for (TermRepository.UnconfirmedName name : terms.listUnconfirmedNames(ownerId)) {
+            if (loweredQuestion.contains(name.nameKey())) {
+                allowed.add(name.nameKey());
+            }
+        }
+        checkUndeclaredTerms(ownerId, termId, answer.answer(), allowed);
 
         return Map.of(
                 "termId", termId.toString(),
@@ -78,10 +87,10 @@ public class AskService {
     }
 
     private void checkUndeclaredTerms(UUID ownerId, UUID objectiveTermId, String text,
-                                      Set<String> declaredKeys) {
+                                      Set<String> allowedKeys) {
         String lowered = text.toLowerCase(Locale.ROOT);
         for (TermRepository.UnconfirmedName name : terms.listUnconfirmedNames(ownerId)) {
-            if (name.termId().equals(objectiveTermId) || declaredKeys.contains(name.nameKey())) {
+            if (name.termId().equals(objectiveTermId) || allowedKeys.contains(name.nameKey())) {
                 continue;
             }
             if (lowered.contains(name.nameKey())) {
