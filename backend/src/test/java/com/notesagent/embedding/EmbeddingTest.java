@@ -157,4 +157,22 @@ class EmbeddingTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.embedded").value(0));
     }
+
+    @Test
+    @DisplayName("字面完全对不上时，resolve 用向量兜底认术语")
+    void resolveFallsBackToVector() throws Exception {
+        String token = login();
+        term(token, "图检索");
+        mvc.perform(post("/api/embeddings/backfill").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        // 这句话里没有任何已登记名称的字面，只能靠语义
+        mvc.perform(get("/api/terms/resolve")
+                        .param("text", "那个用来找相关片段的机制")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.display").value("图检索"))
+                .andExpect(jsonPath("$.via").value("vector"))
+                .andExpect(jsonPath("$.similarity").exists());
+    }
 }

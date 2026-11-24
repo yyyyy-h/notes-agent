@@ -93,11 +93,13 @@ public class TermController {
     public Map<String, Object> resolve(
             @org.springframework.web.bind.annotation.RequestParam String text) {
         return resolver.resolve(text)
-                .map(n -> {
+                .map(r -> {
                     Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("termId", n.termId().toString());
-                    m.put("display", n.display());
-                    m.put("status", n.status());
+                    m.put("termId", r.name().termId().toString());
+                    m.put("display", r.name().display());
+                    m.put("status", r.name().status());
+                    m.put("via", r.via());
+                    m.put("similarity", r.similarity());
                     return m;
                 })
                 .orElseThrow(() -> new com.notesagent.api.ApiException(

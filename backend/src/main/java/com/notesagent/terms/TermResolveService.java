@@ -1,5 +1,6 @@
 package com.notesagent.terms;
 
+import com.notesagent.embedding.EmbeddingService;
 import com.notesagent.tenant.TenantContext;
 import java.util.Comparator;
 import java.util.List;
@@ -26,13 +27,22 @@ public class TermResolveService {
             "是什么意思", "是什么", "怎么理解", "如何理解", "讲一下", "讲讲", "说说",
             "帮我", "请问", "关于", "对", "的", "？", "?", "。", "，", ",", " ");
 
-    private final TermRepository terms;
+    /** 语义兜底的阈值：低于它就返回空（宁可问用户，不瞎猜）。 */
+    private static final double SEMANTIC_THRESHOLD = 0.55;
 
-    public TermResolveService(TermRepository terms) {
+    private final TermRepository terms;
+    private final EmbeddingService embeddings;
+
+    public TermResolveService(TermRepository terms, EmbeddingService embeddings) {
         this.terms = terms;
+        this.embeddings = embeddings;
     }
 
-    public Optional<TermRepository.UnconfirmedName> resolve(String rawText) {
+    /** 解析结果：带上"靠什么认出来的"，前端可以据此提示用户。 */
+    public record Resolved(TermRepository.UnconfirmedName name, String via, Double similarity) {
+    }
+
+    public Optional<Resolved> resolve(String rawText) {
         UUID ownerId = TenantContext.require();
         String text = rawText == null ? "" : rawText.trim();
         if (text.isEmpty()) {
@@ -45,7 +55,7 @@ public class TermResolveService {
                         .map(TermRepository.UnconfirmedName::termId))
                 .orElse(null);
         if (exact != null) {
-            return byId(ownerId, exact);
+            return byId(ownerId, exact).map(n -> new Resolved(n, "exact", null));
         }
 
         // 2) 剥外壳
@@ -57,11 +67,13 @@ public class TermResolveService {
                             .map(TermRepository.UnconfirmedName::termId))
                     .orElse(null);
             if (byStripped != null) {
-                return byId(ownerId, byStripped);
+                return byId(ownerId, byStripped).map(n -> new Resolved(n, "stripped", null));
             }
         }
 
         // 3) 句子里最长的已登记名称
+        //    守卫：太短或占比太低就不算——否则"关系"这种通用词会把整句话抢走，
+        //    让本该走语义兜底的句子被误判（真机踩过：句子提到"关系"→ 认成「关系」）。
         String lowered = TermNameNormalizer.normalizeV1(text);
         List<TermRepository.UnconfirmedName> hits = terms.listAllNames(ownerId).stream()
                 .filter(n -> lowered.contains(n.nameKey()))
@@ -69,7 +81,19 @@ public class TermResolveService {
                         .comparingInt((TermRepository.UnconfirmedName n) -> n.nameKey().length())
                         .reversed())
                 .toList();
-        return hits.isEmpty() ? Optional.empty() : Optional.of(hits.get(0));
+        if (!hits.isEmpty()) {
+            TermRepository.UnconfirmedName best = hits.get(0);
+            int matchLen = best.nameKey().length();
+            double coverage = lowered.isEmpty() ? 0 : (double) matchLen / lowered.length();
+            if (matchLen >= 3 && coverage >= 0.25) {
+                return Optional.of(new Resolved(best, "substring", null));
+            }
+        }
+
+        // 4) 语义兜底：字面完全对不上时（"那个图检索的东西"）才用向量
+        return embeddings.closest(ownerId, text, SEMANTIC_THRESHOLD)
+                .flatMap(hit -> byId(ownerId, hit.termId())
+                        .map(n -> new Resolved(n, "vector", hit.similarity())));
     }
 
     private Optional<TermRepository.UnconfirmedName> byId(UUID ownerId, UUID termId) {

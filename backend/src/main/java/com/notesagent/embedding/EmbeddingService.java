@@ -109,6 +109,29 @@ public class EmbeddingService {
         return out;
     }
 
+    /**
+     * 用一段自然语言找最接近的术语（**语义兜底**，不是身份判定）。
+     *
+     * @param threshold 低于此相似度就返回空——宁可问用户，也不瞎猜
+     */
+    public java.util.Optional<TermEmbeddingRepository.SimilarTerm> closest(
+            UUID ownerId, String text, double threshold) {
+        if (!port.enabled() || text == null || text.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        try {
+            float[] vector = port.embed(text).vector();
+            var hits = repo.similarTo(ownerId, vector, 1);
+            if (hits.isEmpty() || hits.get(0).similarity() < threshold) {
+                return java.util.Optional.empty();
+            }
+            return java.util.Optional.of(hits.get(0));
+        } catch (Exception e) {
+            log.warn("语义兜底失败（不影响主流程）: {}", e.getMessage());
+            return java.util.Optional.empty();
+        }
+    }
+
     /** 回填缺失向量（分批，避免一次调用过多）。 */
     public Map<String, Object> backfill(int limit) {
         UUID ownerId = TenantContext.require();

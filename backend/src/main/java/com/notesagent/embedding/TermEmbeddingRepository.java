@@ -56,6 +56,23 @@ public class TermEmbeddingRepository {
                 literal, ownerId, termId, literal, k));
     }
 
+    /** 用一段文本的向量找最相近的术语（不排除任何术语）。 */
+    public List<SimilarTerm> similarTo(UUID ownerId, float[] vector, int k) {
+        String literal = toLiteral(vector);
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                "select t.id, n.display, 1 - (e.embedding <=> ?::vector) as sim "
+                        + "from app.term_embeddings e "
+                        + "join app.terms t on t.id = e.term_id "
+                        + "join app.term_names n on n.term_id = t.id and n.kind = 'canonical' "
+                        + "where e.owner_id = ? and t.archived_at is null "
+                        + "order by e.embedding <=> ?::vector asc limit ?",
+                (rs, i) -> new SimilarTerm(
+                        rs.getObject("id", UUID.class),
+                        rs.getString("display"),
+                        rs.getDouble("sim")),
+                literal, ownerId, literal, k));
+    }
+
     /** 还没有向量的术语（分批回填用）。 */
     public List<MissingTerm> missing(UUID ownerId, int limit) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
