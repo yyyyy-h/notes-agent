@@ -12,6 +12,7 @@
         "plan",
         "ask",
         "audit",
+        "note",
         "diagram"
       ]
     },
@@ -160,6 +161,10 @@
             "type": "string",
             "maxLength": 200
           }
+        },
+        "explanation": {
+          "type": "string",
+          "maxLength": 6000
         }
       },
       "additionalProperties": false
@@ -372,6 +377,9 @@
             },
             {
               "$ref": "#/$defs/audit_result"
+            },
+            {
+              "$ref": "#/$defs/note_result"
             }
           ]
         },
@@ -564,6 +572,92 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 200
+              },
+              "why": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "note_result": {
+      "type": "object",
+      "required": [
+        "title",
+        "body",
+        "concepts",
+        "relations"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "body": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 8000
+        },
+        "concepts": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "definition": {
+                "type": "string",
+                "maxLength": 1000
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "relations": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "type"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "to": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "prerequisite",
+                  "part_of",
+                  "derived_from",
+                  "used_for",
+                  "contrast",
+                  "causes",
+                  "instance_of",
+                  "equivalent_to"
+                ]
               },
               "why": {
                 "type": "string",

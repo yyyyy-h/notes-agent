@@ -43,6 +43,7 @@ def health() -> dict[str, object]:
             "plan": prompts.PLAN_VERSION,
             "ask": prompts.ASK_VERSION,
             "audit": prompts.AUDIT_VERSION,
+            "note": prompts.NOTE_VERSION,
         },
         "model": os.environ.get("LLM_MODEL", "deepseek-flash"),
     }
@@ -51,6 +52,11 @@ def health() -> dict[str, object]:
 @app.post("/v1/teach", response_model=AgentResponse)
 def teach(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
     return service.run(req.model_copy(update={"role": "proposer"}), provider)
+
+
+@app.post("/v1/note", response_model=AgentResponse)
+def note(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
+    return service.run(req.model_copy(update={"role": "note"}), provider)
 
 
 @app.post("/v1/audit", response_model=AgentResponse)

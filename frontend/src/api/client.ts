@@ -273,6 +273,28 @@ export const getSimilar = (termId: string, k = 1, threshold = 0.7) =>
     `/api/terms/${termId}/similar?k=${k}&threshold=${threshold}`,
   );
 
+/** 为术语生成笔记草稿（用最近一次讲解原文） */
+export const createNoteDraft = (termId: string) =>
+  api<{
+    noteId: string;
+    title: string;
+    body: string;
+    concepts: string[];
+    relations: string[];
+    status: string;
+  }>(`/api/terms/${termId}/note-draft`, { method: 'POST' });
+
+/** 采用草稿：笔记转正 + 概念/关系入图谱 */
+export const adoptNote = (noteId: string) =>
+  api<{
+    noteId: string;
+    status: string;
+    createdTerms?: number;
+    createdEdges?: number;
+    conflicts?: string[];
+    alreadyAdopted?: boolean;
+  }>(`/api/notes/${noteId}/adopt`, { method: 'POST' });
+
 /** 追问：答疑不改变学习状态。 */
 export const ask = (termId: string, question: string) =>
   api<{ termId: string; status: string; answer: string; newTerms: string[] }>(

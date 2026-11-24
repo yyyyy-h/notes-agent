@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-Role = Literal["proposer", "judge", "plan", "ask", "audit", "diagram"]
+Role = Literal["proposer", "judge", "plan", "ask", "audit", "note", "diagram"]
 
 TermStatus = Literal[
     "unknown", "queued", "explained", "judging", "blocked",
@@ -51,6 +51,7 @@ class Facts(BaseModel):
     restatement: str | None = Field(default=None, max_length=5000)
     question: str | None = Field(default=None, max_length=2000)
     audit_text: str | None = Field(default=None, max_length=6000)
+    explanation: str | None = Field(default=None, max_length=6000)
     declared_terms: list[str] = Field(default_factory=list, max_length=10)
 
 
@@ -121,6 +122,26 @@ class AuditResult(BaseModel):
     suspected: list[SuspectedTerm] = Field(default_factory=list, max_length=5)
 
 
+class NoteConcept(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    definition: str | None = Field(default=None, max_length=1000)
+
+
+class NoteRelation(BaseModel):
+    from_: str = Field(alias="from", min_length=1, max_length=200)
+    to: str = Field(min_length=1, max_length=200)
+    type: Literal["prerequisite", "part_of", "derived_from", "used_for",
+                  "contrast", "causes", "instance_of", "equivalent_to"]
+    why: str | None = Field(default=None, max_length=200)
+
+
+class NoteResult(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    body: str = Field(min_length=20, max_length=8000)
+    concepts: list[NoteConcept] = Field(default_factory=list, max_length=6)
+    relations: list[NoteRelation] = Field(default_factory=list, max_length=8)
+
+
 class Usage(BaseModel):
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
@@ -142,7 +163,7 @@ class ErrorBody(BaseModel):
 class AgentResponse(BaseModel):
     request_id: uuid.UUID
     status: Literal["ok", "rejected", "unavailable"]
-    payload: Proposal | Judgement | PlanProposal | Answer | AuditResult | None = None
+    payload: Proposal | Judgement | PlanProposal | Answer | AuditResult | NoteResult | None = None
     error: ErrorBody | None = None
     usage: Usage | None = None
     trace: Trace | None = None

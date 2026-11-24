@@ -33,6 +33,17 @@ public class StepRepository {
                 .stream().findFirst());
     }
 
+    /** 该目标术语最近一次讲解原文（生成笔记草稿用）。 */
+    public java.util.Optional<String> latestExplanation(UUID ownerId, UUID objectiveTermId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                        "select explanation_text from app.session_steps "
+                                + "where owner_id = ? and objective_term_id = ? "
+                                + "order by opened_at desc limit 1",
+                        (rs, n) -> rs.getString("explanation_text"),
+                        ownerId, objectiveTermId)
+                .stream().findFirst());
+    }
+
     public UUID openStep(UUID ownerId, UUID sessionId, UUID objectiveTermId, String text,
                          int newTermCount, List<UUID> newTermIds) {
         UUID stepId = UUID.randomUUID();

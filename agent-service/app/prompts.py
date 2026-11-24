@@ -12,6 +12,7 @@ RUBRIC_VERSION = "judge-rubric-v2"
 PLAN_VERSION = "plan-system-v3"
 ASK_VERSION = "ask-system-v1"
 AUDIT_VERSION = "audit-system-v1"
+NOTE_VERSION = "note-system-v1"
 
 
 def _read(name: str) -> str:
@@ -40,3 +41,7 @@ def ask_system() -> str:
 
 def audit_system() -> str:
     return _read(AUDIT_VERSION)
+
+
+def note_system() -> str:
+    return _read(NOTE_VERSION)

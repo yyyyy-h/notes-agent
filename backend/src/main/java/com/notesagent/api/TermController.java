@@ -1,6 +1,7 @@
 package com.notesagent.api;
 
 import com.notesagent.terms.Term;
+import com.notesagent.notes.NoteDraftService;
 import com.notesagent.terms.TermMergeService;
 import com.notesagent.terms.TermService;
 import jakarta.validation.Valid;
@@ -36,10 +37,13 @@ public class TermController {
 
     private final TermService terms;
     private final TermMergeService merges;
+    private final NoteDraftService noteDrafts;
 
-    public TermController(TermService terms, TermMergeService merges) {
+    public TermController(TermService terms, TermMergeService merges,
+                          NoteDraftService noteDrafts) {
         this.terms = terms;
         this.merges = merges;
+        this.noteDrafts = noteDrafts;
     }
 
     @PostMapping
@@ -52,6 +56,12 @@ public class TermController {
     public Map<String, Object> addAlias(@PathVariable UUID id,
                                         @Valid @RequestBody AddAliasRequest request) {
         return toJson(terms.addAlias(id, request.alias()));
+    }
+
+    /** 为这个术语生成笔记草稿（用最近的讲解原文）。 */
+    @PostMapping("/{id}/note-draft")
+    public Map<String, Object> noteDraft(@PathVariable UUID id) {
+        return noteDrafts.createDraft(id);
     }
 
     /** 把 sourceTermId 合并进本术语（有依赖关系或有复述记录则拒绝）。 */

@@ -5,6 +5,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -36,6 +37,42 @@ public class NoteRepository {
         tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
                 "insert into app.notes (id, owner_id, title, body) values (?, ?, ?, ?)",
                 id, ownerId, title, body));
+    }
+
+    /** Agent 草稿：带溯源与抽取结果（采用时才用）。 */
+    public void insertDraft(UUID id, UUID ownerId, String title, String body, UUID termId,
+                            String extractionJson, String provenanceJson) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "insert into app.notes (id, owner_id, title, body, status, source, term_id, "
+                        + "extraction, provenance) "
+                        + "values (?, ?, ?, ?, 'draft', 'agent', ?, cast(? as jsonb), cast(? as jsonb))",
+                id, ownerId, title, body, termId, extractionJson, provenanceJson));
+    }
+
+    public Optional<Map<String, Object>> findRaw(UUID ownerId, UUID noteId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                        "select id, title, body, status, source, term_id, extraction::text as extraction "
+                                + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
+                        (rs, i) -> {
+                            Map<String, Object> m = new java.util.LinkedHashMap<>();
+                            m.put("id", rs.getObject("id", UUID.class));
+                            m.put("title", rs.getString("title"));
+                            m.put("body", rs.getString("body"));
+                            m.put("status", rs.getString("status"));
+                            m.put("source", rs.getString("source"));
+                            m.put("termId", rs.getObject("term_id", UUID.class));
+                            m.put("extraction", rs.getString("extraction"));
+                            return m;
+                        },
+                        noteId, ownerId)
+                .stream().findFirst());
+    }
+
+    public void markActive(UUID ownerId, UUID noteId) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "update app.notes set status = 'active', updated_at = now() "
+                        + "where id = ? and owner_id = ? and status = 'draft'",
+                noteId, ownerId));
     }
 
     public Optional<Note> findById(UUID ownerId, UUID noteId) {

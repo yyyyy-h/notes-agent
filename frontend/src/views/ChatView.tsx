@@ -3,6 +3,8 @@ import {
   appendMessage,
   applyGoal,
   ask,
+  adoptNote,
+  createNoteDraft,
   createTerm,
   getConversation,
   getSimilar,
@@ -34,6 +36,16 @@ type Msg =
   | { id: number; kind: 'agent'; text: string; meta?: string; streaming?: boolean }
   | { id: number; kind: 'user'; text: string }
   | { id: number; kind: 'system'; text: string; tone?: 'ok' | 'warn' }
+  | {
+      id: number;
+      kind: 'note';
+      noteId: string;
+      title: string;
+      body: string;
+      concepts: string[];
+      relations: string[];
+      state: 'pending' | 'adopted' | 'dismissed';
+    }
   | {
       id: number;
       kind: 'audit';
@@ -290,6 +302,7 @@ export default function ChatView({
         );
         persist('agent', result.explanation, meta === undefined ? undefined : { meta });
         void suggestMerges(result.newTerms, result.newTermIds ?? [], termId);
+        void draftNote(termId);
         if (retried) {
           say('system', '（已按规则重写后通过）');
         }
@@ -347,6 +360,33 @@ export default function ChatView({
     }
     const id = nextId();
     setMsgs((prev) => [...prev, { id, kind: 'suggest', items: found, resolved: false }]);
+  }
+
+  /** 讲解结束后生成笔记草稿（Agent 写，你决定要不要）。 */
+  async function draftNote(termId: string) {
+    try {
+      const draft = await createNoteDraft(termId);
+      const id = nextId();
+      setMsgs((prev) => [...prev, {
+        id, kind: 'note', noteId: draft.noteId, title: draft.title, body: draft.body,
+        concepts: draft.concepts, relations: draft.relations, state: 'pending',
+      } as Msg]);
+    } catch {
+      // 没有笔记不影响学习
+    }
+  }
+
+  async function adoptDraft(msgId: number, noteId: string) {
+    try {
+      const result = await adoptNote(noteId);
+      patch(msgId, (m) => (m.kind === 'note' ? { ...m, state: 'adopted' } : m));
+      const conflicts = result.conflicts?.length ?? 0;
+      say('system',
+        `已采用：新建 ${result.createdTerms ?? 0} 个概念、${result.createdEdges ?? 0} 条关系`
+          + (conflicts > 0 ? `；${conflicts} 条与已有关系冲突已跳过` : ''), 'ok');
+    } catch (cause) {
+      say('system', `采用失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
+    }
   }
 
   /** 审计建议的词：登记进待解释队列（存在则复用）。 */
@@ -604,6 +644,37 @@ export default function ChatView({
         )}
 
         {msgs.map((m) => {
+          if (m.kind === 'note') {
+            return (
+              <div key={m.id} className="msg msg-agent">
+                <div className="avatar">A</div>
+                <div className="msg-body plan-card">
+                  <div className="plan-head">笔记草稿：{m.title}</div>
+                  <Markdown text={m.body} />
+                  {m.concepts.length > 0 && (
+                    <div className="muted">涉及概念：{m.concepts.join('、')}</div>
+                  )}
+                  {m.relations.length > 0 && (
+                    <div className="muted">关系：{m.relations.join('；')}</div>
+                  )}
+                  {m.state === 'pending' && (
+                    <div className="plan-actions">
+                      <button className="primary" disabled={busy}
+                              onClick={() => void adoptDraft(m.id, m.noteId)}>
+                        采用（存入笔记并加入图谱）
+                      </button>
+                      <button className="ghost" disabled={busy}
+                              onClick={() => patch(m.id, (x) => (x.kind === 'note' ? { ...x, state: 'dismissed' } : x))}>
+                        丢弃
+                      </button>
+                    </div>
+                  )}
+                  {m.state === 'adopted' && <p className="ok">已存入笔记，并加入知识图谱。</p>}
+                  {m.state === 'dismissed' && <p className="muted">已丢弃。</p>}
+                </div>
+              </div>
+            );
+          }
           if (m.kind === 'audit') {
             return (
               <div key={m.id} className="msg msg-agent">

@@ -1,6 +1,8 @@
 package com.notesagent.api;
 
 import com.notesagent.notes.Note;
+import com.notesagent.notes.NoteAdoptService;
+import com.notesagent.notes.NoteDraftService;
 import com.notesagent.notes.NoteService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -34,9 +36,14 @@ public class NoteController {
     }
 
     private final NoteService notes;
+    private final NoteDraftService drafts;
+    private final NoteAdoptService adopts;
 
-    public NoteController(NoteService notes) {
+    public NoteController(NoteService notes, NoteDraftService drafts,
+                          NoteAdoptService adopts) {
         this.notes = notes;
+        this.drafts = drafts;
+        this.adopts = adopts;
     }
 
     @PostMapping
@@ -51,6 +58,12 @@ public class NoteController {
         body.put("items", items);
         body.put("total", items.size());
         return body;
+    }
+
+    /** 采用草稿：笔记转正 + 概念/关系入图谱（同一事务）。 */
+    @PostMapping("/{id}/adopt")
+    public Map<String, Object> adopt(@PathVariable UUID id) {
+        return adopts.adopt(id);
     }
 
     @GetMapping("/{id}")
