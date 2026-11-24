@@ -39,6 +39,38 @@ public class HttpEmbeddingClient implements EmbeddingPort {
     }
 
     @Override
+    public java.util.List<Result> embedBatch(java.util.List<String> texts) {
+        return embedMany(texts);
+    }
+
+    private java.util.List<Result> embedMany(java.util.List<String> texts) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("texts", texts);
+        try {
+            String raw = restClient.post()
+                    .uri("/v1/embed")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(String.class);
+            JsonNode root = mapper.readTree(raw);
+            String model = root.path("model").asText("unknown");
+            int dim = root.path("dim").asInt(0);
+            java.util.List<Result> out = new java.util.ArrayList<>(texts.size());
+            root.path("vectors").forEach(node -> {
+                float[] vector = new float[node.size()];
+                for (int i = 0; i < vector.length; i++) {
+                    vector[i] = (float) node.get(i).asDouble();
+                }
+                out.add(new Result(vector, model, dim));
+            });
+            return out;
+        } catch (Exception e) {
+            throw new IllegalStateException("批量嵌入失败：" + e.getMessage(), e);
+        }
+    }
+
+    @Override
     public Result embed(String text) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("texts", List.of(text));

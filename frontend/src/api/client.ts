@@ -439,7 +439,8 @@ export const listNotes = () => api<{ items: NoteItem[]; total: number }>('/api/n
 
 // ---------- 知识图谱 ----------
 
-export type GraphNode = { id: string; name: string; status: string };
+export type GraphNode = { id: string; name: string; status: string; x?: number; y?: number };
 export type GraphEdge = { from: string; to: string; type: string; layer: 'plan' | 'knowledge' };
 
-export const listGraph = () => api<{ nodes: GraphNode[]; edges: GraphEdge[] }>('/api/graph');
+export const listGraph = () =>
+  api<{ nodes: GraphNode[]; edges: GraphEdge[]; layout?: string }>('/api/graph');

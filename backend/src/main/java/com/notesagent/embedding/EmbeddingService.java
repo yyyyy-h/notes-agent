@@ -110,6 +110,40 @@ public class EmbeddingService {
     }
 
     /**
+     * 一次补齐缺失向量（批量调用，用于图谱布局前）。
+     *
+     * @return 补上的条数
+     */
+    public int ensureBatch(UUID ownerId, int limit) {
+        if (!port.enabled()) {
+            return 0;
+        }
+        List<TermEmbeddingRepository.MissingTerm> missing = repo.missing(ownerId, limit);
+        if (missing.isEmpty()) {
+            return 0;
+        }
+        java.util.List<String> texts = new ArrayList<>();
+        java.util.List<UUID> ids = new ArrayList<>();
+        for (TermEmbeddingRepository.MissingTerm m : missing) {
+            texts.add(m.display());
+            ids.add(m.termId());
+        }
+        try {
+            java.util.List<EmbeddingPort.Result> results = port.embedBatch(texts);
+            int done = 0;
+            for (int i = 0; i < Math.min(results.size(), ids.size()); i++) {
+                EmbeddingPort.Result r = results.get(i);
+                repo.upsert(ownerId, ids.get(i), r.model(), r.vector(), r.dim());
+                done++;
+            }
+            return done;
+        } catch (Exception e) {
+            log.warn("批量回填失败（不影响主流程）: {}", e.getMessage());
+            return 0;
+        }
+    }
+
+    /**
      * 用一段自然语言找最接近的术语（**语义兜底**，不是身份判定）。
      *
      * @param threshold 低于此相似度就返回空——宁可问用户，也不瞎猜

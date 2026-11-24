@@ -27,6 +27,8 @@ const NODE_W = 104;
 const NODE_H = 32;
 const GAP_X = 22;
 const GAP_Y = 76;
+const CANVAS_W = 1000;
+const CANVAS_H = 620;
 
 /**
  * 知识图谱（只读）。
@@ -54,6 +56,25 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
   }, []);
 
   const layout = useMemo(() => {
+    // 后端给了语义坐标（PCA 投影）就直接用：相似的术语会挨在一起
+    const withXY = nodes.filter((n) => n.x !== undefined && n.y !== undefined);
+    if (withXY.length >= 3) {
+      const pos = new Map<string, { x: number; y: number }>();
+      for (const n of withXY) {
+        pos.set(n.name, { x: n.x as number, y: n.y as number });
+      }
+      // 没有坐标的节点（新词还没回填向量）放到底部一排
+      const rest = nodes.filter((n) => n.x === undefined || n.y === undefined);
+      let bx = 60;
+      for (const n of rest) {
+        pos.set(n.name, { x: bx, y: CANVAS_H + 30 });
+        bx += NODE_W + GAP_X;
+      }
+      const width = Math.max(CANVAS_W, bx + 40);
+      const height = CANVAS_H + (rest.length > 0 ? 100 : 30);
+      return { pos, width, height, semantic: true };
+    }
+
     const planEdges = edges.filter((e) => e.layer === 'plan');
     const preds = new Map<string, string[]>();
     for (const e of planEdges) {
@@ -117,7 +138,7 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
         x += NODE_W + GAP_X;
       }
     }
-    return { pos, width, height };
+    return { pos, width, height, semantic: false };
   }, [nodes, edges]);
 
   const byName = new Map(nodes.map((n) => [n.name, n]));
@@ -145,7 +166,10 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
         <span><i className="dot status-explained" />已讲解</span>
         <span><i className="dot status-queued" />待解释</span>
         <span><i className="dot" />未学</span>
-        <span className="sep">实线=计划层　虚线=知识层</span>
+        <span className="sep">
+          {layout.semantic ? '布局：语义聚类（相似的术语挨在一起）' : '布局：按依赖分层'}
+          　实线=计划层　虚线=知识层
+        </span>
       </div>
 
       <div className="graph-canvas">

@@ -16,6 +16,15 @@ public interface EmbeddingPort {
 
     Result embed(String text);
 
+    /** 批量嵌入；默认逐个调用（实现可按需覆盖为一次 HTTP）。 */
+    default java.util.List<Result> embedBatch(java.util.List<String> texts) {
+        java.util.List<Result> out = new java.util.ArrayList<>(texts.size());
+        for (String t : texts) {
+            out.add(embed(t));
+        }
+        return out;
+    }
+
     /** 未启用时返回 false，调用方据此降级（不要让讲解/建档因此失败）。 */
     boolean enabled();
 

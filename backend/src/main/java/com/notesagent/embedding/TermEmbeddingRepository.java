@@ -56,6 +56,41 @@ public class TermEmbeddingRepository {
                 literal, ownerId, termId, literal, k));
     }
 
+    /** 该用户所有术语的向量（图谱语义布局用）。 */
+    public java.util.Map<UUID, float[]> allVectors(UUID ownerId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> {
+            java.util.Map<UUID, float[]> out = new java.util.LinkedHashMap<>();
+            jdbc.query("select term_id, embedding::text as vec from app.term_embeddings "
+                            + "where owner_id = ?",
+                    (rs, i) -> {
+                        out.put(rs.getObject("term_id", UUID.class), parse(rs.getString("vec")));
+                        return null;
+                    },
+                    ownerId);
+            return out;
+        });
+    }
+
+    /** pgvector 文本 → float[]（"[0.1,0.2,...]"）。 */
+    private static float[] parse(String text) {
+        String body = text.trim();
+        if (body.startsWith("[")) {
+            body = body.substring(1);
+        }
+        if (body.endsWith("]")) {
+            body = body.substring(0, body.length() - 1);
+        }
+        if (body.isBlank()) {
+            return new float[0];
+        }
+        String[] parts = body.split(",");
+        float[] v = new float[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            v[i] = Float.parseFloat(parts[i].trim());
+        }
+        return v;
+    }
+
     /** 用一段文本的向量找最相近的术语（不排除任何术语）。 */
     public List<SimilarTerm> similarTo(UUID ownerId, float[] vector, int k) {
         String literal = toLiteral(vector);
