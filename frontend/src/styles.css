@@ -107,6 +107,11 @@ label {
   margin-bottom: 12px;
 }
 
+/* 作者样式里的 display 会盖掉浏览器对 [hidden] 的默认处理，这里强制回来 */
+[hidden] {
+  display: none !important;
+}
+
 input,
 textarea {
   display: block;
@@ -1301,16 +1306,57 @@ button.ghost {
 
 .rich-toolbar {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
 }
 
-.upload-chip {
+.rich-toolbar .chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  min-width: 32px;
+  padding: 0 10px;
+  margin: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+
+.rich-toolbar .chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.rich-toolbar .chip.chip-active {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.rich-toolbar .rich-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 4px;
+}
+
+.rich-toolbar .upload-chip {
   cursor: pointer;
   user-select: none;
+}
+
+.rich-toolbar input[type='file'] {
+  display: none;
 }
 
 .rich-content {

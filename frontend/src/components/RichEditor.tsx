@@ -154,22 +154,26 @@ export default function RichEditor({
         <div className="rich-toolbar">
           <button
             type="button"
+            title="粗体 (Ctrl+B)"
             className={`chip ${editor.isActive('bold') ? 'chip-active' : ''}`}
             onClick={() => editor.chain().focus().toggleBold().run()}
           >
-            B
+            <strong>B</strong>
           </button>
           <button
             type="button"
             className={`chip ${editor.isActive('italic') ? 'chip-active' : ''}`}
             onClick={() => editor.chain().focus().toggleItalic().run()}
+            title="斜体 (Ctrl+I)"
           >
-            I
+            <em>I</em>
           </button>
+          <span className="rich-sep" />
           <button
             type="button"
             className={`chip ${editor.isActive('heading', { level: 2 }) ? 'chip-active' : ''}`}
             onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+            title="大标题"
           >
             H2
           </button>
@@ -177,6 +181,7 @@ export default function RichEditor({
             type="button"
             className={`chip ${editor.isActive('bulletList') ? 'chip-active' : ''}`}
             onClick={() => editor.chain().focus().toggleBulletList().run()}
+            title="项目符号列表"
           >
             • 列表
           </button>
@@ -184,18 +189,21 @@ export default function RichEditor({
             type="button"
             className={`chip ${editor.isActive('orderedList') ? 'chip-active' : ''}`}
             onClick={() => editor.chain().focus().toggleOrderedList().run()}
+            title="编号列表"
           >
             1. 列表
           </button>
+          <span className="rich-sep" />
           <button
             type="button"
             className="chip"
             onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+            title="代码块"
           >
             代码
           </button>
           {onUploadImage !== undefined && (
-            <label className="chip upload-chip">
+            <label className="chip upload-chip" title="插入图片（也可以直接 Ctrl+V 粘贴）">
               图片
               <input
                 type="file"
