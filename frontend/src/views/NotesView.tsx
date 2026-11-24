@@ -76,24 +76,49 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
   }
 
   async function onPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
-    const files = Array.from(event.clipboardData?.files ?? []).filter((f) =>
-      f.type.startsWith('image/'),
-    );
-    if (files.length === 0 || editing === null) {
+    if (editing === null) {
+      return;
+    }
+    // 不同浏览器把粘贴的图片放在 files 或 items 里，两处都收
+    const fromFiles = Array.from(event.clipboardData?.files ?? []);
+    const fromItems = Array.from(event.clipboardData?.items ?? [])
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((f): f is File => f !== null);
+    const images = [...fromFiles, ...fromItems].filter((f) => f.type.startsWith('image/'));
+    if (images.length === 0) {
       return;
     }
     event.preventDefault();
+    await insertImages(images);
+  }
+
+  /** 把图片上传并插到光标处（粘贴与"选图"共用）。 */
+  async function insertImages(images: File[]) {
+    if (editing === null || images.length === 0) {
+      return;
+    }
     setUploading(true);
     try {
-      let body = editing.body;
-      for (const file of files) {
+      const el = textareaRef.current;
+      const caret = el?.selectionStart ?? editing.body.length;
+      const before = editing.body.slice(0, caret);
+      const after = editing.body.slice(caret);
+      const snippets: string[] = [];
+      for (const file of images) {
         const uploaded = await uploadNoteImage(file);
-        const snippet = `\n![图片](${uploaded.url})\n`;
-        const el = textareaRef.current;
-        const at = el?.selectionStart ?? body.length;
-        body = body.slice(0, at) + snippet + body.slice(at);
+        snippets.push('![图片](' + uploaded.url + ')');
       }
-      setEditing({ ...editing, body });
+      const inserted = snippets.join('\n\n');
+      const nextBody = before + inserted + '\n' + after;
+      setEditing({ ...editing, body: nextBody });
+      requestAnimationFrame(() => {
+        if (el !== null) {
+          const pos = before.length + inserted.length + 1;
+          el.setSelectionRange(pos, pos);
+          el.focus();
+        }
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -262,20 +287,44 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
                 value={editing.title}
                 onChange={(e) => setEditing({ ...editing, title: e.target.value })}
               />
-              <textarea
-                ref={textareaRef}
-                className="note-body-input"
-                placeholder={'正文（markdown）。可以直接 Ctrl+V 粘贴截图。'}
-                rows={20}
-                value={editing.body}
-                onChange={(e) => setEditing({ ...editing, body: e.target.value })}
-                onPaste={(e) => void onPaste(e)}
-              />
+              <div className="note-editor-split">
+                <textarea
+                  ref={textareaRef}
+                  className="note-body-input"
+                  placeholder={'正文（markdown）。可以直接 Ctrl+V 粘贴截图。'}
+                  rows={20}
+                  value={editing.body}
+                  onChange={(e) => setEditing({ ...editing, body: e.target.value })}
+                  onPaste={(e) => void onPaste(e)}
+                />
+                <div className="note-preview">
+                  <div className="note-preview-head">预览</div>
+                  {editing.body.trim() === '' ? (
+                    <p className="muted">这里会实时显示渲染结果</p>
+                  ) : (
+                    <Markdown text={editing.body} />
+                  )}
+                </div>
+              </div>
               <div className="row space-between">
                 <span className="muted">
                   {uploading ? '图片上传中…' : '支持 markdown；粘贴截图会自动上传'}
                 </span>
                 <div className="row" style={{ gap: 8 }}>
+                  <label className="ghost upload-btn">
+                    选图片
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      hidden
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files ?? []);
+                        e.currentTarget.value = '';
+                        void insertImages(files);
+                      }}
+                    />
+                  </label>
                   <button className="ghost" onClick={() => setEditing(null)} disabled={saving}>
                     取消
                   </button>
