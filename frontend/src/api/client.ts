@@ -421,3 +421,11 @@ export type NoteItem = {
 };
 
 export const listNotes = () => api<{ items: NoteItem[]; total: number }>('/api/notes');
+
+
+// ---------- 知识图谱 ----------
+
+export type GraphNode = { id: string; name: string; status: string };
+export type GraphEdge = { from: string; to: string; type: string; layer: 'plan' | 'knowledge' };
+
+export const listGraph = () => api<{ nodes: GraphNode[]; edges: GraphEdge[] }>('/api/graph');

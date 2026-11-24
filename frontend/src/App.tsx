@@ -9,6 +9,7 @@ import ChatView from './views/ChatView';
 import ConversationSidebar from './views/ConversationSidebar';
 import DashboardView from './views/DashboardView';
 import LoginView from './views/LoginView';
+import GraphView from './views/GraphView';
 import NotesView from './views/NotesView';
 
 /**
@@ -18,7 +19,7 @@ import NotesView from './views/NotesView';
  */
 export default function App() {
   const [loggedIn, setLoggedIn] = useState(getToken() !== null);
-  const [view, setView] = useState<'chat' | 'terms' | 'notes'>('chat');
+  const [view, setView] = useState<'chat' | 'terms' | 'notes' | 'graph'>('chat');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -117,6 +118,8 @@ export default function App() {
           <DashboardView onBack={() => setView('chat')} />
         ) : view === 'notes' ? (
           <NotesView onBack={() => setView('chat')} />
+        ) : view === 'graph' ? (
+          <GraphView onBack={() => setView('chat')} />
         ) : (
           <ChatView
             key={currentId ?? 'none'}
@@ -124,6 +127,7 @@ export default function App() {
             onConversationTouched={() => void reload()}
             onOpenTerms={() => setView('terms')}
             onOpenNotes={() => setView('notes')}
+            onOpenGraph={() => setView('graph')}
           />
         )}
       </div>

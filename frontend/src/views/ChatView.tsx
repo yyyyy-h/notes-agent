@@ -103,11 +103,13 @@ export default function ChatView({
   onConversationTouched,
   onOpenTerms,
   onOpenNotes,
+  onOpenGraph,
 }: {
   conversationId: string | null;
   onConversationTouched: () => void;
   onOpenTerms: () => void;
   onOpenNotes: () => void;
+  onOpenGraph: () => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
@@ -623,6 +625,9 @@ export default function ChatView({
           </div>
         </div>
         <div className="row" style={{ gap: 8 }}>
+          <button className="ghost" onClick={onOpenGraph}>
+            图谱
+          </button>
           <button className="ghost" onClick={onOpenNotes}>
             笔记
           </button>
