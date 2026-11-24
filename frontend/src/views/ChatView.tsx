@@ -4,6 +4,8 @@ import {
   applyGoal,
   ask,
   getConversation,
+  getSimilar,
+  mergeTerm,
   listMessages,
   patchStudyState,
   confirmMastery,
@@ -19,6 +21,7 @@ import {
   teachStream,
   type Plan,
   type Session,
+  type SimilarTerm,
   type StoredMessage,
   type Term,
 } from '../api/client';
@@ -29,6 +32,12 @@ type Msg =
   | { id: number; kind: 'agent'; text: string; meta?: string; streaming?: boolean }
   | { id: number; kind: 'user'; text: string }
   | { id: number; kind: 'system'; text: string; tone?: 'ok' | 'warn' }
+  | {
+      id: number;
+      kind: 'suggest';
+      items: { sourceId: string; sourceName: string; targetId: string; targetName: string; similarity: number }[];
+      resolved: boolean;
+    }
   | {
       id: number;
       kind: 'plan';
@@ -273,6 +282,7 @@ export default function ChatView({
             : m,
         );
         persist('agent', result.explanation, meta === undefined ? undefined : { meta });
+        void suggestMerges(result.newTerms, result.newTermIds ?? [], termId);
         if (retried) {
           say('system', '（已按规则重写后通过）');
         }
@@ -293,6 +303,48 @@ export default function ChatView({
         setMsgs((prev) => prev.filter((m) => m.id !== id));
       }
       say('system', '讲解流意外中断，请重试。', 'warn');
+    }
+  }
+
+  /**
+   * 讲解引入了新词后，看看它和已有术语是不是同一个（同语言变体，阈值 0.70）。
+   * 只提示，绝不自动合并。
+   */
+  async function suggestMerges(names: string[], ids: string[], selfTermId: string) {
+    const found: {
+      sourceId: string; sourceName: string; targetId: string; targetName: string; similarity: number;
+    }[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      try {
+        const result = await getSimilar(ids[i], 1, 0.7);
+        const hit: SimilarTerm | undefined = result.items[0];
+        if (hit !== undefined && hit.termId !== selfTermId) {
+          found.push({
+            sourceId: ids[i],
+            sourceName: names[i] ?? hit.display,
+            targetId: hit.termId,
+            targetName: hit.display,
+            similarity: hit.similarity,
+          });
+        }
+      } catch {
+        // 相似度不可用（未启用/服务异常）就跳过，不影响学习
+      }
+    }
+    if (found.length === 0) {
+      return;
+    }
+    const id = nextId();
+    setMsgs((prev) => [...prev, { id, kind: 'suggest', items: found, resolved: false }]);
+  }
+
+  async function doMerge(targetId: string, sourceId: string, msgId: number) {
+    try {
+      await mergeTerm(targetId, sourceId);
+      say('system', '已合并：新词变成了旧词的别名，不再单独学习。', 'ok');
+      patch(msgId, (m) => (m.kind === 'suggest' ? { ...m, resolved: true } : m));
+    } catch (cause) {
+      say('system', `合并失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
     }
   }
 
@@ -529,6 +581,36 @@ export default function ChatView({
         )}
 
         {msgs.map((m) => {
+          if (m.kind === 'suggest') {
+            return (
+              <div key={m.id} className="msg msg-agent">
+                <div className="avatar">A</div>
+                <div className="msg-body plan-card">
+                  <div className="plan-head">这两个可能是同一个概念</div>
+                  {m.items.map((it) => (
+                    <div key={it.sourceId} className="suggest-row">
+                      <span>
+                        「{it.sourceName}」和已有的「{it.targetName}」很像（
+                        {it.similarity.toFixed(2)}）
+                      </span>
+                      {!m.resolved && (
+                        <button
+                          className="chip"
+                          disabled={busy}
+                          onClick={() => void doMerge(it.targetId, it.sourceId, m.id)}
+                        >
+                          合并为别名
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <div className="muted">
+                    {m.resolved ? '已合并。' : '「分开」就什么都不用做——它们会各自学习。'}
+                  </div>
+                </div>
+              </div>
+            );
+          }
           if (m.kind === 'plan') {
             return (
               <div key={m.id} className="msg msg-agent">

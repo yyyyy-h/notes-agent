@@ -112,6 +112,38 @@ public class TermRepository {
     }
 
     /** 已有术语数量（用于测试与容量判断）。 */
+    /** 把某个名称搬到另一个术语（合并用）。唯一索引不允许重复插入，只能整行搬。 */
+    public void moveName(UUID ownerId, UUID fromTermId, UUID toTermId, String nameKey) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "update app.term_names set term_id = ?, kind = 'alias' "
+                        + "where owner_id = ? and term_id = ? and name_key = ?",
+                toTermId, ownerId, fromTermId, nameKey));
+    }
+
+    /** 软删除（合并时把来源术语归档，不物理删除，保留可追溯性）。 */
+    public void archive(UUID ownerId, UUID termId) {
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                "update app.terms set archived_at = now(), updated_at = now() "
+                        + "where id = ? and owner_id = ?", termId, ownerId));
+    }
+
+    /** 该术语参与的活跃边数量（计划层+知识层）。 */
+    public long countActiveEdges(UUID ownerId, UUID termId) {
+        Long n = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
+                "select count(*) from app.edges where owner_id = ? and status = 'active' "
+                        + "and (from_term_id = ? or to_term_id = ?)",
+                Long.class, ownerId, termId, termId));
+        return n == null ? 0 : n;
+    }
+
+    /** 该术语的复述记录数量（有学习痕迹的词不允许自动合并）。 */
+    public long countRecitations(UUID ownerId, UUID termId) {
+        Long n = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
+                "select count(*) from app.recitations where owner_id = ? and term_id = ?",
+                Long.class, ownerId, termId));
+        return n == null ? 0 : n;
+    }
+
     public long count(UUID ownerId) {
         Long n = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
                 "select count(*) from app.terms where owner_id = ? and archived_at is null",

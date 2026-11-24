@@ -1,9 +1,11 @@
 package com.notesagent.api;
 
 import com.notesagent.terms.Term;
+import com.notesagent.terms.TermMergeService;
 import com.notesagent.terms.TermService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,7 +18,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 术语节点接口（切片 2：只做存在性与名称，状态迁移在切片 3）。 */
+/** 术语节点接口。 */
 @RestController
 @RequestMapping("/api/terms")
 public class TermController {
@@ -29,10 +31,15 @@ public class TermController {
     public record AddAliasRequest(@NotBlank @Size(max = 200) String alias) {
     }
 
-    private final TermService terms;
+    public record MergeRequest(@NotNull UUID sourceTermId) {
+    }
 
-    public TermController(TermService terms) {
+    private final TermService terms;
+    private final TermMergeService merges;
+
+    public TermController(TermService terms, TermMergeService merges) {
         this.terms = terms;
+        this.merges = merges;
     }
 
     @PostMapping
@@ -40,10 +47,18 @@ public class TermController {
         return toJson(terms.create(request.name(), request.definition()));
     }
 
+    /** 登记别名（幂等：同一术语重复登记同名别名不报错）。 */
     @PostMapping("/{id}/aliases")
     public Map<String, Object> addAlias(@PathVariable UUID id,
                                         @Valid @RequestBody AddAliasRequest request) {
         return toJson(terms.addAlias(id, request.alias()));
+    }
+
+    /** 把 sourceTermId 合并进本术语（有依赖关系或有复述记录则拒绝）。 */
+    @PostMapping("/{id}/merge")
+    public Map<String, Object> merge(@PathVariable UUID id,
+                                     @Valid @RequestBody MergeRequest request) {
+        return merges.merge(id, request.sourceTermId());
     }
 
     @GetMapping
@@ -71,12 +86,9 @@ public class TermController {
         m.put("id", term.id().toString());
         m.put("status", term.status());
         m.put("definition", term.definition());
-        m.put("names", term.names().stream().map(n -> {
-            Map<String, Object> nm = new LinkedHashMap<>();
-            nm.put("display", n.display());
-            nm.put("kind", n.kind());
-            return nm;
-        }).toList());
+        m.put("names", term.names().stream()
+                .map(n -> Map.of("display", n.display(), "kind", n.kind()))
+                .toList());
         return m;
     }
 }

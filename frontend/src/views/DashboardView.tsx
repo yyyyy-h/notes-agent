@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { createTerm, listTerms, type Term } from '../api/client';
+import { addAlias, createTerm, listTerms, type Term } from '../api/client';
 
 /** 术语库：管理术语（建、查状态、入队）。学习入口在聊天里。 */
 export default function DashboardView({ onBack }: { onBack: () => void }) {
@@ -7,6 +7,8 @@ export default function DashboardView({ onBack }: { onBack: () => void }) {
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [aliasFor, setAliasFor] = useState<string | null>(null);
+  const [aliasText, setAliasText] = useState('');
 
   async function refresh() {
     try {
@@ -92,8 +94,52 @@ export default function DashboardView({ onBack }: { onBack: () => void }) {
                 <div className="term-main">
                   <strong>{canonical}</strong>
                   <span className={`badge status-${term.status}`}>{term.status}</span>
+                  <button
+                    className="chip"
+                    disabled={busy}
+                    onClick={() => {
+                      setAliasFor(term.id);
+                      setAliasText('');
+                    }}
+                  >
+                    别名
+                  </button>
                 </div>
 
+                {aliasFor === term.id && (
+                  <div className="alias-row">
+                    <input
+                      value={aliasText}
+                      placeholder="例如 idempotency"
+                      onChange={(e) => setAliasText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && aliasText.trim() !== '') {
+                          void run(async () => {
+                            await addAlias(term.id, aliasText.trim());
+                            setAliasFor(null);
+                            setAliasText('');
+                          });
+                        }
+                      }}
+                    />
+                    <button
+                      className="primary"
+                      disabled={busy || aliasText.trim() === ''}
+                      onClick={() =>
+                        run(async () => {
+                          await addAlias(term.id, aliasText.trim());
+                          setAliasFor(null);
+                          setAliasText('');
+                        })
+                      }
+                    >
+                      登记
+                    </button>
+                    <button className="ghost" disabled={busy} onClick={() => setAliasFor(null)}>
+                      取消
+                    </button>
+                  </div>
+                )}
               </li>
             );
           })}

@@ -154,6 +154,7 @@ export type TeachStreamHandlers = {
     status: string;
     explanation: string;
     newTerms: string[];
+    newTermIds?: string[];
     newTermCount: number;
   }) => void;
   onError: (code: string, message: string) => void;
@@ -219,6 +220,7 @@ function handleBlock(block: string, handlers: TeachStreamHandlers): void {
         status: String(payload.status ?? 'explained'),
         explanation: String(payload.explanation ?? ''),
         newTerms: (payload.newTerms as string[] | undefined) ?? [],
+        newTermIds: (payload.newTermIds as string[] | undefined) ?? [],
         newTermCount: Number(payload.newTermCount ?? 0),
       });
     } else if (event === 'error') {
@@ -240,6 +242,28 @@ export const confirmMastery = (termId: string, recitationId: string) =>
     method: 'POST',
     body: JSON.stringify({ recitationId }),
   });
+
+/** 给术语登记别名 */
+export const addAlias = (termId: string, alias: string) =>
+  api<{ termId: string; alias: string; status: string }>(`/api/terms/${termId}/aliases`, {
+    method: 'POST',
+    body: JSON.stringify({ alias }),
+  });
+
+/** 把 sourceTermId 合并进本术语（有依赖/有复述会被拒） */
+export const mergeTerm = (targetTermId: string, sourceTermId: string) =>
+  api<{ targetTermId: string; targetName: string; mergedFrom: string; status: string }>(
+    `/api/terms/${targetTermId}/merge`,
+    { method: 'POST', body: JSON.stringify({ sourceTermId }) },
+  );
+
+export type SimilarTerm = { termId: string; display: string; similarity: number };
+
+/** 与某个术语最相近的其他术语（默认阈值 0.70） */
+export const getSimilar = (termId: string, k = 1, threshold = 0.7) =>
+  api<{ items: SimilarTerm[]; total: number; threshold: number; enabled: boolean }>(
+    `/api/terms/${termId}/similar?k=${k}&threshold=${threshold}`,
+  );
 
 /** 追问：答疑不改变学习状态。 */
 export const ask = (termId: string, question: string) =>

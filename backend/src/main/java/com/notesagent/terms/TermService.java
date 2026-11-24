@@ -37,6 +37,11 @@ public class TermService {
         terms.findById(ownerId, termId).orElseThrow(TermService::notFound);
 
         String key = TermNameNormalizer.key(alias);
+        UUID owner = terms.findTermIdByNameKey(ownerId, key).orElse(null);
+        if (termId.equals(owner)) {
+            // 已经是这个术语的名字：幂等返回
+            return terms.findById(ownerId, termId).orElseThrow(TermService::notFound);
+        }
         assertNameFree(ownerId, key);
 
         terms.insertName(UUID.randomUUID(), ownerId, termId, key, alias.trim(), "alias");
