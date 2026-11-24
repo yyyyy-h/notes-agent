@@ -1,0 +1,20 @@
+{
+  "request_id": "d4c3b2a1-5555-6666-7777-888899990000",
+  "role": "ask",
+  "locale": "zh-CN",
+  "facts": {
+    "term": {
+      "name": "实体识别"
+    },
+    "question": "具体什么是实体？",
+    "anchors": [
+      {
+        "name": "实体识别",
+        "status": "explained"
+      }
+    ]
+  },
+  "constraints": {
+    "max_new_terms": 2
+  }
+}

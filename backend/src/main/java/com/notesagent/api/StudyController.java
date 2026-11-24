@@ -56,15 +56,28 @@ public class StudyController {
     private final SessionRepository sessionRepository;
     private final ExplanationService explanations;
     private final com.notesagent.study.teach.TeachService teachService;
+    private final com.notesagent.ask.AskService askService;
 
     public StudyController(TermStateMachine machine, SessionService sessions,
                            SessionRepository sessionRepository, ExplanationService explanations,
-                           com.notesagent.study.teach.TeachService teachService) {
+                           com.notesagent.study.teach.TeachService teachService,
+                           com.notesagent.ask.AskService askService) {
         this.machine = machine;
         this.sessions = sessions;
         this.sessionRepository = sessionRepository;
         this.explanations = explanations;
         this.teachService = teachService;
+        this.askService = askService;
+    }
+
+    public record AskRequest(@NotBlank @Size(max = 2000) String question) {
+    }
+
+    /** 追问：答疑不改变学习状态（随时可以问）。 */
+    @PostMapping("/{id}/ask")
+    public Map<String, Object> ask(@PathVariable UUID id,
+                                   @Valid @RequestBody AskRequest request) {
+        return askService.ask(id, request.question());
     }
 
     /** 自认掌握：判定未通过时，用户宣布自己会了（证据标记为 self）。 */

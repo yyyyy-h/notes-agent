@@ -13,9 +13,9 @@ const EDGE_LABEL: Record<string, string> = {
  * 用 SVG 画，文字不会乱码；点不需要交互，纯展示。
  */
 export default function PlanGraph({ plan }: { plan: Plan }) {
-  const nodeW = 118;
-  const nodeH = 38;
-  const gapX = 26;
+  const nodeW = 96;
+  const nodeH = 30;
+  const gapX = 16;
 
   const depth = new Map<string, number>();
   const edgesOf = (name: string) => plan.edges.filter((e) => e.to === name);
@@ -49,14 +49,14 @@ export default function PlanGraph({ plan }: { plan: Plan }) {
 
   const maxDepth = Math.max(0, ...rows.keys());
   const rowWidth = (count: number) => count * nodeW + Math.max(0, count - 1) * gapX;
-  const width = Math.max(...[...rows.values()].map((r) => rowWidth(r.length)), nodeW) + 24;
-  const height = (maxDepth + 1) * (nodeH + 28) + 8;
+  const width = Math.max(...[...rows.values()].map((r) => rowWidth(r.length)), nodeW) + 20;
+  const height = (maxDepth + 1) * (nodeH + 20) + 6;
 
   const pos = new Map<string, { x: number; y: number }>();
   for (const [d, names] of rows) {
     const total = rowWidth(names.length);
     let x = (width - total) / 2;
-    const y = 10 + d * (nodeH + 28);
+    const y = 8 + d * (nodeH + 20);
     for (const name of names) {
       pos.set(name, { x, y });
       x += nodeW + gapX;
@@ -64,7 +64,13 @@ export default function PlanGraph({ plan }: { plan: Plan }) {
   }
 
   return (
-    <svg className="plan-graph" viewBox={`0 0 ${width} ${height}`} role="img">
+    <svg
+      className="plan-graph"
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+    >
       <defs>
         <marker
           id="plan-arrow"
@@ -88,7 +94,7 @@ export default function PlanGraph({ plan }: { plan: Plan }) {
         const x1 = from.x + nodeW / 2;
         const y1 = from.y + nodeH;
         const x2 = to.x + nodeW / 2;
-        const y2 = to.y - 2;
+        const y2 = to.y - 1;
         const midY = (y1 + y2) / 2;
         return (
           <g key={`${e.from}-${e.to}-${e.type}`} className="plan-edge">

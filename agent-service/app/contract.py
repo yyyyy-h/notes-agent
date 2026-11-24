@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-Role = Literal["proposer", "judge", "plan", "diagram"]
+Role = Literal["proposer", "judge", "plan", "ask", "diagram"]
 
 TermStatus = Literal[
     "unknown", "queued", "explained", "judging", "blocked",
@@ -49,6 +49,7 @@ class Facts(BaseModel):
     gaps: list[Gap] = Field(default_factory=list, max_length=16)
     materials: list[Material] = Field(default_factory=list, max_length=8)
     restatement: str | None = Field(default=None, max_length=5000)
+    question: str | None = Field(default=None, max_length=2000)
 
 
 class Constraints(BaseModel):
@@ -104,6 +105,11 @@ class PlanProposal(BaseModel):
     rationale: str | None = Field(default=None, max_length=500)
 
 
+class Answer(BaseModel):
+    answer: str = Field(min_length=2, max_length=4000)
+    new_terms: list[DeclaredTerm] = Field(default_factory=list, max_length=2)
+
+
 class Usage(BaseModel):
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
@@ -125,7 +131,7 @@ class ErrorBody(BaseModel):
 class AgentResponse(BaseModel):
     request_id: uuid.UUID
     status: Literal["ok", "rejected", "unavailable"]
-    payload: Proposal | Judgement | PlanProposal | None = None
+    payload: Proposal | Judgement | PlanProposal | Answer | None = None
     error: ErrorBody | None = None
     usage: Usage | None = None
     trace: Trace | None = None

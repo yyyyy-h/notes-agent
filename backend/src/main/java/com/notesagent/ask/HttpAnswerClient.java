@@ -1,0 +1,76 @@
+package com.notesagent.ask;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.notesagent.api.ApiException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+
+/** 通过 HTTP 调 Python 的 `/v1/ask`。 */
+@Component
+@ConditionalOnProperty(name = "agent.enabled", havingValue = "true")
+public class HttpAnswerClient implements AnswerPort {
+
+    private static final Logger log = LoggerFactory.getLogger(HttpAnswerClient.class);
+
+    private final RestClient restClient;
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    public HttpAnswerClient(@Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
+                            @Value("${agent.timeout-seconds:60}") int timeoutSeconds) {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(3));
+        factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
+        this.restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+    }
+
+    @Override
+    public Answer ask(UUID ownerId, String termName, String question, int remainingBudget) {
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("term", Map.of("name", termName));
+        facts.put("question", question);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("request_id", UUID.randomUUID().toString());
+        body.put("role", "ask");
+        body.put("locale", "zh-CN");
+        body.put("facts", facts);
+        body.put("constraints", Map.of("max_new_terms", Math.max(0, remainingBudget)));
+
+        try {
+            String raw = restClient.post()
+                    .uri("/v1/ask")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(String.class);
+
+            JsonNode root = mapper.readTree(raw);
+            if (!"ok".equals(root.path("status").asText())) {
+                throw new ApiException(503, "AGENT_ASK_FAILED",
+                        "答疑服务未返回结果：" + root.path("error").path("message").asText());
+            }
+            JsonNode payload = root.path("payload");
+            List<String> newTerms = new ArrayList<>();
+            payload.path("new_terms").forEach(n -> newTerms.add(n.path("name").asText()));
+            return new Answer(payload.path("answer").asText(""), newTerms);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("答疑服务调用失败: {}", e.getMessage());
+            throw new ApiException(503, "AGENT_UNAVAILABLE", "答疑服务不可用：" + e.getMessage());
+        }
+    }
+}

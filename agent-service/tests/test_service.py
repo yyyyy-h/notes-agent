@@ -211,3 +211,42 @@ def test_plan_prompt_mentions_goal_and_existing_graph() -> None:
     assert "线程" in user
     assert "进程" in user            # 已有图谱节点要作为事实传入
     assert "先学会" in system or "前置" in system
+
+
+# ---------- 答疑（/v1/ask） ----------
+
+GOOD_ANSWER = json.dumps(
+    {"answer": "**实体**是文本里有明确边界、能指代某样东西的片段。", "new_terms": []},
+    ensure_ascii=False,
+)
+
+
+def _ask_request() -> AgentRequest:
+    return AgentRequest.model_validate(
+        json.loads((FIXTURES / "ask.request.json").read_text(encoding="utf-8"))
+    )
+
+
+def test_ask_ok() -> None:
+    resp = service.run(_ask_request(), FakeProvider([GOOD_ANSWER]))
+    assert resp.status == "ok"
+    assert resp.payload is not None
+    assert "实体" in resp.payload.answer
+    assert resp.trace is not None
+    assert resp.trace.prompt_version == "ask-system-v1"
+
+
+def test_ask_prompt_puts_question_in_untrusted_zone() -> None:
+    system, user = service.build_user_prompt(_ask_request())
+    assert "【Z3 学习者的追问" in user
+    assert "具体什么是实体？" in user
+    assert "不要" in system  # 约束存在
+
+
+def test_ask_rejects_too_many_new_terms() -> None:
+    bad = json.dumps(
+        {"answer": "x" * 10, "new_terms": [{"name": "a"}, {"name": "b"}, {"name": "c"}]},
+        ensure_ascii=False,
+    )
+    resp = service.run(_ask_request(), FakeProvider([bad] * 3))
+    assert resp.status == "rejected"

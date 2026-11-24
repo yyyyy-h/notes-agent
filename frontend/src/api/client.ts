@@ -237,6 +237,13 @@ export const confirmMastery = (termId: string, recitationId: string) =>
     body: JSON.stringify({ recitationId }),
   });
 
+/** 追问：答疑不改变学习状态。 */
+export const ask = (termId: string, question: string) =>
+  api<{ termId: string; status: string; answer: string; newTerms: string[] }>(
+    `/api/terms/${termId}/ask`,
+    { method: 'POST', body: JSON.stringify({ question }) },
+  );
+
 /** 自认掌握：判定未通过时，用户宣布自己会了（证据标记 self）。 */
 export const selfConfirm = (termId: string) =>
   api<StudyResult>(`/api/terms/${termId}/self-confirm`, { method: 'POST' });

@@ -208,4 +208,47 @@ describe('App（聊天式）', () => {
     fireEvent.click(screen.getByText('求导是什么'));
     expect(await screen.findByText('求导是什么', { selector: '.msg-body' })).toBeInTheDocument();
   });
+
+  it('学习途中可以追问：答疑不改变进度', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const session = {
+      sessionId: 's1', targetTermId: 't1', status: 'active',
+      currentTermId: 't1', currentTermStatus: 'explained',
+    };
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', {
+        items: [{ id: 'c1', title: '实体识别', updatedAt: '', messageCount: 2 }], total: 1,
+      }],
+      ['GET', '/api/conversations/c1', {
+        id: 'c1', title: '实体识别', currentSessionId: 's1', lastRecitationId: null,
+      }],
+      ['GET', '/api/conversations/c1/messages', { items: [], total: 0 }],
+      ['GET', '/api/sessions/s1', session],
+      ['GET', '/api/terms/t1', {
+        id: 't1', status: 'explained', definition: null,
+        names: [{ display: '实体识别', kind: 'canonical' }],
+      }],
+      ['POST', '/api/terms/t1/ask', {
+        termId: 't1', status: 'answered',
+        answer: '实体是文本里能指代某样东西的片段。', newTerms: [],
+      }],
+    ]);
+
+    render(<App />);
+    // 等学习进度恢复完成（占位提示变成"复述"）
+    const box = await screen.findByPlaceholderText(/复述一遍/);
+
+    fireEvent.change(box, {
+      target: { value: '为什么实体要分类型？' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    expect(
+      await screen.findByText('实体是文本里能指代某样东西的片段。'),
+    ).toBeInTheDocument();
+    // 走的是答疑接口，不是复述接口
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes('/ask'))).toBe(true);
+    expect(urls.some((u) => u.includes('/restatement'))).toBe(false);
+  });
 });

@@ -10,6 +10,7 @@
         "proposer",
         "judge",
         "plan",
+        "ask",
         "diagram"
       ]
     },
@@ -142,6 +143,10 @@
         "restatement": {
           "type": "string",
           "maxLength": 5000
+        },
+        "question": {
+          "type": "string",
+          "maxLength": 2000
         }
       },
       "additionalProperties": false
@@ -348,6 +353,9 @@
             },
             {
               "$ref": "#/$defs/plan_proposal"
+            },
+            {
+              "$ref": "#/$defs/answer"
             }
           ]
         },
@@ -480,6 +488,43 @@
         "rationale": {
           "type": "string",
           "maxLength": 500
+        }
+      },
+      "additionalProperties": false
+    },
+    "answer": {
+      "type": "object",
+      "required": [
+        "answer",
+        "new_terms"
+      ],
+      "properties": {
+        "answer": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 4000
+        },
+        "new_terms": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "definition": {
+                "type": "string",
+                "maxLength": 1000
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false

@@ -1,0 +1,19 @@
+{
+  "request_id": "d4c3b2a1-5555-6666-7777-888899990000",
+  "status": "ok",
+  "payload": {
+    "answer": "**实体**指的是文本里有明确边界、能指代某样东西的片段。",
+    "new_terms": []
+  },
+  "usage": {
+    "tokens_in": 300,
+    "tokens_out": 60,
+    "latency_ms": 1800
+  },
+  "trace": {
+    "prompt_version": "ask-system-v1",
+    "model": "deepseek-flash",
+    "context_hash": "sha256:bbb2...",
+    "repair_attempts": 0
+  }
+}

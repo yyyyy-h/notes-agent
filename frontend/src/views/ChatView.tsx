@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   appendMessage,
   applyGoal,
+  ask,
   getConversation,
   listMessages,
   patchStudyState,
@@ -37,6 +38,25 @@ type Msg =
     };
 
 const RECITATION_KEY = 'notes-agent.lastRecitation';
+
+/** 粗略判断是不是追问（确定性规则，避免每次都多花一次模型调用）。 */
+function looksLikeQuestion(text: string): boolean {
+  if (text.startsWith('问：') || text.startsWith('问:')) {
+    return true;
+  }
+  if (text.startsWith('复述：') || text.startsWith('复述:')) {
+    return false;
+  }
+  if (/[?？]\s*$/.test(text)) {
+    return true;
+  }
+  return /(吗|什么|为什么|怎么|如何|是不是|能不能|可不可以|哪些|哪种|多少|区别|区别是|是什么意思|啥)/.test(text);
+}
+
+/** 去掉"问：/复述："这类显式前缀。 */
+function stripPrefix(text: string): string {
+  return text.replace(/^(问|复述)[：:]\s*/, '').trim();
+}
 
 const EDGE_LABEL: Record<string, string> = {
   prerequisite: '前提',
@@ -358,6 +378,22 @@ export default function ChatView({
     try {
       if (finished || session === null) {
         await askPlan(text);
+      } else if (looksLikeQuestion(text) && session.currentTermId !== undefined) {
+        // 追问：不推进状态，只回答
+        const result = await ask(session.currentTermId, stripPrefix(text));
+        const id = nextId();
+        setMsgs((prev) => [
+          ...prev,
+          {
+            id,
+            kind: 'agent',
+            text: result.answer,
+            meta: result.newTerms.length > 0
+              ? `答疑引入新术语：${result.newTerms.join('、')}（已入队）`
+              : '答疑 · 不影响学习进度',
+          } as Msg,
+        ]);
+        persist('agent', result.answer, { meta: '答疑' });
       } else if (status === 'queued') {
         if (session.currentTermId !== undefined) {
           await doTeach(session.currentTermId);
@@ -365,7 +401,7 @@ export default function ChatView({
         }
       } else if (status === 'explained') {
         const currentId = session.currentTermId as string;
-        const result = await restate(currentId, text, `${currentId}-${Date.now()}`);
+        const result = await restate(currentId, stripPrefix(text), `${currentId}-${Date.now()}`);
         if (result.recitationId !== undefined) {
           setRecitationId(result.recitationId);
           sessionStorage.setItem(RECITATION_KEY, result.recitationId);
@@ -420,7 +456,7 @@ export default function ChatView({
     finished || session === null
       ? '说一个想学的知识点，例如「我想学线程」'
       : status === 'explained'
-        ? '用自己的话复述一遍（不要求背诵）'
+        ? '复述一遍，或直接提问（例如「为什么…？」，前缀「问：」可强制提问）'
         : status === 'judging'
           ? '输入「会了」确认掌握'
           : status === 'confirmed'
@@ -565,6 +601,11 @@ export default function ChatView({
         {status === 'blocked' && (
           <button className="chip" disabled={busy} onClick={() => void doSelfConfirm()}>
             我确实懂了（自认掌握）
+          </button>
+        )}
+        {session !== null && (
+          <button className="chip" disabled={busy} onClick={() => setInput('问：')}>
+            问一个问题
           </button>
         )}
         {(status === 'queued' || status === 'explained') && (
