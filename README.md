@@ -91,7 +91,8 @@ cd frontend && npm run dev        # http://localhost:5173 ，/api 已代理到 8
 
 ```bash
 # backend/.env.local（已被 .gitignore 忽略，绝不入库）
-LLM_API_KEY=sk-...
+LLM_API_KEY=sk-...              # 聊天/判定（DeepSeek）
+EMBEDDING_API_KEY=sk-...        # 嵌入（SiliconFlow，bge-m3，1024 维）
 
 # 启动时
 set -a; . backend/.env.local; set +a
@@ -147,7 +148,20 @@ cd agent-service
 python -m venv .venv
 ./.venv/Scripts/pip install -r requirements.txt    # Windows
 # ./.venv/bin/pip install -r requirements.txt     # macOS/Linux
-LLM_API_KEY=sk-... ./.venv/Scripts/python -m uvicorn app.main:app --port 8001
+LLM_API_KEY=sk-...              # 聊天/判定（DeepSeek）
+EMBEDDING_API_KEY=sk-...        # 嵌入（SiliconFlow，bge-m3，1024 维） ./.venv/Scripts/python -m uvicorn app.main:app --port 8001
+```
+
+向量能力（pgvector）：
+```bash
+# 首次在已有库上建扩展（需要超级用户）
+docker exec notes-agent-db psql -U notes -d notes -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+# 回填现有术语的向量
+curl -X POST http://localhost:8080/api/embeddings/backfill -H "Authorization: Bearer <token>"
+
+# 查相似术语（阈值 0.70）
+curl "http://localhost:8080/api/terms/<id>/similar?k=5" -H "Authorization: Bearer <token>"
 ```
 
 > 当前 Java 内核**尚未切到** Python 服务（P3 灰度未做），线上链路仍走 Java 实现；

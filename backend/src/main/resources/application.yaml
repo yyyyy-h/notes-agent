@@ -60,3 +60,7 @@ agent:
   enabled: ${AGENT_ENABLED:false}
   base-url: ${AGENT_BASE_URL:http://127.0.0.1:8001}
   timeout-seconds: 60
+
+# 术语向量（pgvector）。默认关闭；关闭时相似度接口返回空，不影响主流程。
+embedding:
+  enabled: ${EMBEDDING_ENABLED:false}

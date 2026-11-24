@@ -7,13 +7,25 @@ from __future__ import annotations
 
 import os
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
 from . import prompts, service
 from .contract import AgentRequest, AgentResponse
+from .embedding import EmbeddingUnavailable, SiliconFlowEmbedding
 from .provider import DeepSeekProvider, LlmProvider, LlmUnavailable
 
 app = FastAPI(title="notes-agent agent-service", version="0.1.0")
+
+
+class EmbedRequest(BaseModel):
+    texts: list[str] = Field(min_length=1, max_length=64)
+
+
+class EmbedResponse(BaseModel):
+    vectors: list[list[float]]
+    model: str
+    dim: int
 
 
 def get_provider() -> LlmProvider:
@@ -38,6 +50,16 @@ def health() -> dict[str, object]:
 @app.post("/v1/teach", response_model=AgentResponse)
 def teach(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
     return service.run(req.model_copy(update={"role": "proposer"}), provider)
+
+
+@app.post("/v1/embed", response_model=EmbedResponse)
+def embed(request: EmbedRequest) -> EmbedResponse:
+    """文本 → 向量。Java 负责把向量存进 pgvector；这里不碰数据库。"""
+    try:
+        result = SiliconFlowEmbedding.from_env().embed(request.texts)
+    except EmbeddingUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return EmbedResponse(vectors=result.vectors, model=result.model, dim=result.dim)
 
 
 @app.post("/v1/ask", response_model=AgentResponse)

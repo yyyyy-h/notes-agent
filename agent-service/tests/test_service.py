@@ -250,3 +250,31 @@ def test_ask_rejects_too_many_new_terms() -> None:
     )
     resp = service.run(_ask_request(), FakeProvider([bad] * 3))
     assert resp.status == "rejected"
+
+
+# ---------- 嵌入端点（用假 provider，避免联网）----------
+
+def test_embed_endpoint_returns_vectors(monkeypatch) -> None:
+    from app import main as main_module
+    from app.embedding import EmbeddingResult
+
+    class FakeEmbedding:
+        model = "fake-embed"
+        dim = 4
+
+        def embed(self, texts):
+            return EmbeddingResult(
+                vectors=[[0.1, 0.2, 0.3, 0.4] for _ in texts],
+                model=self.model,
+                dim=self.dim,
+            )
+
+    monkeypatch.setattr(
+        main_module.SiliconFlowEmbedding, "from_env", classmethod(lambda cls: FakeEmbedding())
+    )
+    client = TestClient(main_module.app)
+    resp = client.post("/v1/embed", json={"texts": ["幂等", "线程"]})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["dim"] == 4
+    assert len(body["vectors"]) == 2

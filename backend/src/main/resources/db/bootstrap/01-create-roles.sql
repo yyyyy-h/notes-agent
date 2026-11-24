@@ -41,3 +41,10 @@ BEGIN
     RAISE NOTICE 'bootstrap: grants applied';
 END
 $$;
+
+-- ------------------------------------------------------------
+-- 向量扩展（pgvector）。init 脚本以超级用户执行，而 Flyway 用 app_migrator（非超级用户），
+-- 扩展只能在这里建。注意：init 脚本只在**空数据卷**时执行；
+-- 已有数据库需手动 `CREATE EXTENSION IF NOT EXISTS vector;` 一次。
+-- ------------------------------------------------------------
+CREATE EXTENSION IF NOT EXISTS vector;

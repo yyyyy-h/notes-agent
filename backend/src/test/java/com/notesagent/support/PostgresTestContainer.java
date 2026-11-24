@@ -16,7 +16,7 @@ import org.testcontainers.utility.DockerImageName;
 public final class PostgresTestContainer {
 
     public static final PostgreSQLContainer<?> INSTANCE =
-            new PostgreSQLContainer<>(DockerImageName.parse("postgres:17-alpine"))
+            new PostgreSQLContainer<>(DockerImageName.parse("pgvector/pgvector:pg17"))
                     .withDatabaseName("notes")
                     .withUsername("notes")
                     .withPassword("notes-dev-only")

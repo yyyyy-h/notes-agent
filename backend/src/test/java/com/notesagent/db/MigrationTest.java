@@ -51,6 +51,14 @@ class MigrationTest {
             }
         }
         drillUrl = swapDatabase(PostgresTestContainer.INSTANCE.getJdbcUrl(), DRILL_DB);
+
+        // init 脚本只在默认库执行；演练库需要自己建 vector 扩展（V11 依赖它）。
+        try (Connection c = DriverManager.getConnection(drillUrl,
+                PostgresTestContainer.INSTANCE.getUsername(),
+                PostgresTestContainer.INSTANCE.getPassword());
+             Statement s = c.createStatement()) {
+            s.execute("create extension if not exists vector");
+        }
     }
 
     private static Connection baseConnection() throws SQLException {

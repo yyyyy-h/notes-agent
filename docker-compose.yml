@@ -3,7 +3,8 @@
 # 首次初始化时会自动执行 backend/src/main/resources/db/bootstrap 下的脚本（创建三个角色）。
 services:
   db:
-    image: postgres:17-alpine
+    # pgvector 版（同一个 PostgreSQL 17 内核，额外带 vector 扩展）
+    image: pgvector/pgvector:pg17
     container_name: notes-agent-db
     environment:
       POSTGRES_DB: notes
