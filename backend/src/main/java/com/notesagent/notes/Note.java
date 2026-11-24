@@ -9,6 +9,7 @@ public record Note(
         UUID ownerId,
         String title,
         String body,
+        String bodyFormat,
         String status,
         String source,
         UUID termId,

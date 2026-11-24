@@ -24,9 +24,13 @@ public class NoteService {
     }
 
     public Note create(String title, String body, java.util.UUID notebookId) {
+        return create(title, body, notebookId, null);
+    }
+
+    public Note create(String title, String body, java.util.UUID notebookId, String bodyFormat) {
         UUID ownerId = TenantContext.require();
         UUID id = UUID.randomUUID();
-        notes.insert(id, ownerId, title, body == null ? "" : body, notebookId);
+        notes.insert(id, ownerId, title, body == null ? "" : body, notebookId, bodyFormat);
         return notes.findById(ownerId, id).orElseThrow(() -> notFound());
     }
 
@@ -44,11 +48,15 @@ public class NoteService {
     }
 
     public Note update(UUID id, String title, String body) {
+        return update(id, title, body, null);
+    }
+
+    public Note update(UUID id, String title, String body, String bodyFormat) {
         UUID ownerId = TenantContext.require();
         Note existing = notes.findById(ownerId, id).orElseThrow(NoteService::notFound);
         String newTitle = title == null ? existing.title() : title;
         String newBody = body == null ? existing.body() : body;
-        int rows = notes.update(ownerId, id, newTitle, newBody);
+        int rows = notes.update(ownerId, id, newTitle, newBody, bodyFormat);
         if (rows == 0) {
             throw notFound();
         }

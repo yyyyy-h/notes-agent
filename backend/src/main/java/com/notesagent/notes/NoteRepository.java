@@ -39,10 +39,17 @@ public class NoteRepository {
 
     /** 指定笔记本（null = 未分类）。 */
     public void insert(UUID id, UUID ownerId, String title, String body, UUID notebookId) {
+        insert(id, ownerId, title, body, notebookId, "markdown");
+    }
+
+    /** 指定正文格式（markdown | html）。 */
+    public void insert(UUID id, UUID ownerId, String title, String body, UUID notebookId,
+                       String bodyFormat) {
         tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "insert into app.notes (id, owner_id, title, body, notebook_id) "
-                        + "values (?, ?, ?, ?, ?)",
-                id, ownerId, title, body, notebookId));
+                "insert into app.notes (id, owner_id, title, body, notebook_id, body_format) "
+                        + "values (?, ?, ?, ?, ?, ?)",
+                id, ownerId, title, body, notebookId,
+                bodyFormat == null ? "markdown" : bodyFormat));
     }
 
     /** Agent 草稿：带溯源与抽取结果（采用时才用）。 */
@@ -84,7 +91,7 @@ public class NoteRepository {
     public Optional<Note> findById(UUID ownerId, UUID noteId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> {
             List<Note> rows = jdbc.query(
-                    "select id, owner_id, title, body, status, source, term_id, notebook_id, "
+                    "select id, owner_id, title, body, body_format, status, source, term_id, notebook_id, "
                             + "created_at, updated_at, deleted_at "
                             + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
                     NoteRepository::mapRow, noteId, ownerId);
@@ -102,7 +109,7 @@ public class NoteRepository {
      */
     public List<Note> list(UUID ownerId, int limit, UUID notebookId, boolean unfiledOnly) {
         StringBuilder sql = new StringBuilder(
-                "select id, owner_id, title, body, status, source, term_id, notebook_id, "
+                "select id, owner_id, title, body, body_format, status, source, term_id, notebook_id, "
                         + "created_at, updated_at, deleted_at "
                         + "from app.notes where owner_id = ? and deleted_at is null ");
         if (unfiledOnly) {
@@ -121,10 +128,21 @@ public class NoteRepository {
 
     /** @return 受影响行数；0 表示不存在或不属于该用户 */
     public int update(UUID ownerId, UUID noteId, String title, String body) {
+        return update(ownerId, noteId, title, body, null);
+    }
+
+    /** 正文 + 可选格式（null 表示不改格式）。 */
+    public int update(UUID ownerId, UUID noteId, String title, String body, String bodyFormat) {
+        if (bodyFormat == null) {
+            return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
+                    "update app.notes set title = ?, body = ?, updated_at = now() "
+                            + "where id = ? and owner_id = ? and deleted_at is null",
+                    title, body, noteId, ownerId));
+        }
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "update app.notes set title = ?, body = ?, updated_at = now() "
+                "update app.notes set title = ?, body = ?, body_format = ?, updated_at = now() "
                         + "where id = ? and owner_id = ? and deleted_at is null",
-                title, body, noteId, ownerId));
+                title, body, bodyFormat, noteId, ownerId));
     }
 
     /** 软删除。@return 受影响行数 */
@@ -148,6 +166,7 @@ public class NoteRepository {
                 rs.getObject("owner_id", UUID.class),
                 rs.getString("title"),
                 rs.getString("body"),
+                rs.getString("body_format"),
                 rs.getString("status"),
                 rs.getString("source"),
                 rs.getObject("term_id", UUID.class),

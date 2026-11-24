@@ -462,6 +462,7 @@ export type NoteItem = {
   id: string;
   title: string;
   body: string;
+  bodyFormat: 'markdown' | 'html';
   status: 'draft' | 'active';
   source: 'user' | 'agent';
   termId: string | null;
@@ -504,16 +505,26 @@ export const moveNote = (id: string, notebookId: string | null) =>
   });
 
 /** 手写笔记：新建 / 修改。 */
-export const createNote = (title: string, body: string, notebookId?: string | null) =>
+export const createNote = (
+  title: string,
+  body: string,
+  notebookId?: string | null,
+  bodyFormat: 'markdown' | 'html' = 'markdown',
+) =>
   api<NoteItem>('/api/notes', {
     method: 'POST',
-    body: JSON.stringify({ title, body, notebookId: notebookId ?? null }),
+    body: JSON.stringify({ title, body, notebookId: notebookId ?? null, bodyFormat }),
   });
 
-export const updateNote = (id: string, title: string, body: string) =>
+export const updateNote = (
+  id: string,
+  title: string,
+  body: string,
+  bodyFormat: 'markdown' | 'html' = 'markdown',
+) =>
   api<NoteItem>(`/api/notes/${id}`, {
     method: 'PATCH',
-    body: JSON.stringify({ title, body }),
+    body: JSON.stringify({ title, body, bodyFormat }),
   });
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   createNote,
   createNotebook,
@@ -13,6 +13,8 @@ import {
   type NoteItem,
 } from '../api/client';
 import Markdown from '../components/Markdown';
+import RichEditor from '../components/RichEditor';
+import { toEditorHtml } from '../lib/markdownToHtml';
 
 /** 当前选中的"柜子"：全部 / 未分类 / 某个笔记本。 */
 type Filter = { kind: 'all' } | { kind: 'unfiled' } | { kind: 'notebook'; id: string };
@@ -35,12 +37,11 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
     id: string | null;
     title: string;
     body: string;
+    bodyFormat: 'markdown' | 'html';
     notebookId: string | null;
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [mode, setMode] = useState<'edit' | 'preview'>('edit');
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   async function reload() {
     try {
@@ -73,58 +74,13 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
   }
 
   function startNew() {
-    setEditing({ id: null, title: '', body: '', notebookId: currentNotebookId() });
-  }
-
-  async function onPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
-    if (editing === null) {
-      return;
-    }
-    // 不同浏览器把粘贴的图片放在 files 或 items 里，两处都收
-    const fromFiles = Array.from(event.clipboardData?.files ?? []);
-    const fromItems = Array.from(event.clipboardData?.items ?? [])
-      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
-      .map((item) => item.getAsFile())
-      .filter((f): f is File => f !== null);
-    const images = [...fromFiles, ...fromItems].filter((f) => f.type.startsWith('image/'));
-    if (images.length === 0) {
-      return;
-    }
-    event.preventDefault();
-    await insertImages(images);
-  }
-
-  /** 把图片上传并插到光标处（粘贴与"选图"共用）。 */
-  async function insertImages(images: File[]) {
-    if (editing === null || images.length === 0) {
-      return;
-    }
-    setUploading(true);
-    try {
-      const el = textareaRef.current;
-      const caret = el?.selectionStart ?? editing.body.length;
-      const before = editing.body.slice(0, caret);
-      const after = editing.body.slice(caret);
-      const snippets: string[] = [];
-      for (const file of images) {
-        const uploaded = await uploadNoteImage(file);
-        snippets.push('![图片](' + uploaded.url + ')');
-      }
-      const inserted = snippets.join('\n\n');
-      const nextBody = before + inserted + '\n' + after;
-      setEditing({ ...editing, body: nextBody });
-      requestAnimationFrame(() => {
-        if (el !== null) {
-          const pos = before.length + inserted.length + 1;
-          el.setSelectionRange(pos, pos);
-          el.focus();
-        }
-      });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setUploading(false);
-    }
+    setEditing({
+      id: null,
+      title: '',
+      body: '',
+      bodyFormat: 'html',
+      notebookId: currentNotebookId(),
+    });
   }
 
   async function save() {
@@ -138,10 +94,11 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
     setSaving(true);
     setError(null);
     try {
+      const format: 'markdown' | 'html' = editing.bodyFormat;
       if (editing.id === null) {
-        await createNote(editing.title.trim(), editing.body, editing.notebookId);
+        await createNote(editing.title.trim(), editing.body, editing.notebookId, format);
       } else {
-        await updateNote(editing.id, editing.title.trim(), editing.body);
+        await updateNote(editing.id, editing.title.trim(), editing.body, format);
       }
       setEditing(null);
       await reload();
@@ -288,58 +245,28 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
                 value={editing.title}
                 onChange={(e) => setEditing({ ...editing, title: e.target.value })}
               />
-              <div className="note-mode-row">
-                <button
-                  className={`chip ${mode === 'edit' ? 'chip-active' : ''}`}
-                  onClick={() => setMode('edit')}
-                >
-                  编辑
-                </button>
-                <button
-                  className={`chip ${mode === 'preview' ? 'chip-active' : ''}`}
-                  onClick={() => setMode('preview')}
-                >
-                  预览
-                </button>
-                <span className="muted">{uploading ? '图片上传中…' : '可直接 Ctrl+V 粘贴截图'}</span>
-              </div>
-              {mode === 'edit' ? (
-                <textarea
-                  ref={textareaRef}
-                  className="note-body-input"
-                  placeholder={'正文（markdown）。可以直接 Ctrl+V 粘贴截图。'}
-                  value={editing.body}
-                  onChange={(e) => setEditing({ ...editing, body: e.target.value })}
-                  onPaste={(e) => void onPaste(e)}
-                />
-              ) : (
-                <div className="note-body-input note-body-preview">
-                  {editing.body.trim() === '' ? (
-                    <span className="muted">还没有内容</span>
-                  ) : (
-                    <Markdown text={editing.body} />
-                  )}
-                </div>
-              )}
+              <RichEditor
+                value={editing.body}
+                onChange={(html) => setEditing({ ...editing, body: html })}
+                placeholder="开始写…（可以直接 Ctrl+V 粘贴截图）"
+                onUploadImage={async (file) => {
+                  setUploading(true);
+                  try {
+                    const uploaded = await uploadNoteImage(file);
+                    return uploaded.url;
+                  } catch (cause) {
+                    setError(cause instanceof Error ? cause.message : String(cause));
+                    return null;
+                  } finally {
+                    setUploading(false);
+                  }
+                }}
+              />
               <div className="row space-between">
                 <span className="muted">
                   {uploading ? '图片上传中…' : '支持 markdown；粘贴截图会自动上传'}
                 </span>
                 <div className="row" style={{ gap: 8 }}>
-                  <label className="ghost upload-btn">
-                    选图片
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      hidden
-                      onChange={(e) => {
-                        const files = Array.from(e.target.files ?? []);
-                        e.currentTarget.value = '';
-                        void insertImages(files);
-                      }}
-                    />
-                  </label>
                   <button className="ghost" onClick={() => setEditing(null)} disabled={saving}>
                     取消
                   </button>
@@ -383,7 +310,14 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
                 </div>
                 {open === n.id && (
                   <div className="note-body">
-                    <Markdown text={n.body} />
+                    {n.bodyFormat === 'html' ? (
+                      <RichEditor
+                        value={n.body}
+                        editable={false}
+                      />
+                    ) : (
+                      <Markdown text={n.body} />
+                    )}
                     <div className="row" style={{ marginTop: 10, gap: 8 }}>
                       <button
                         className="ghost"
@@ -391,7 +325,8 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
                           setEditing({
                             id: n.id,
                             title: n.title,
-                            body: n.body,
+                            body: toEditorHtml(n.body, n.bodyFormat),
+                            bodyFormat: 'html',
                             notebookId: n.notebookId ?? null,
                           })
                         }

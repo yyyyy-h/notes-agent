@@ -27,13 +27,15 @@ public class NoteController {
 
     public record CreateNoteRequest(
             @NotBlank @Size(max = 200) String title,
-            @Size(max = 100000) String body,
-            String notebookId) {
+            @Size(max = 200000) String body,
+            String notebookId,
+            String bodyFormat) {
     }
 
     public record UpdateNoteRequest(
             @Size(min = 1, max = 200) String title,
-            @Size(max = 100000) String body) {
+            @Size(max = 200000) String body,
+            String bodyFormat) {
     }
 
     private final NoteService notes;
@@ -51,7 +53,8 @@ public class NoteController {
     public Map<String, Object> create(@Valid @RequestBody CreateNoteRequest request) {
         UUID notebook = request.notebookId() == null || request.notebookId().isBlank()
                 ? null : UUID.fromString(request.notebookId());
-        return toJson(notes.create(request.title(), request.body(), notebook));
+        return toJson(notes.create(request.title(), request.body(), notebook,
+                request.bodyFormat()));
     }
 
     @GetMapping
@@ -94,7 +97,7 @@ public class NoteController {
     @PatchMapping("/{id}")
     public Map<String, Object> update(@PathVariable UUID id,
                                       @Valid @RequestBody UpdateNoteRequest request) {
-        return toJson(notes.update(id, request.title(), request.body()));
+        return toJson(notes.update(id, request.title(), request.body(), request.bodyFormat()));
     }
 
     @DeleteMapping("/{id}")
@@ -108,6 +111,7 @@ public class NoteController {
         m.put("id", note.id().toString());
         m.put("title", note.title());
         m.put("body", note.body());
+        m.put("bodyFormat", note.bodyFormat());
         m.put("status", note.status());
         m.put("source", note.source());
         m.put("termId", note.termId() == null ? null : note.termId().toString());
