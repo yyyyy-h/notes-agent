@@ -87,6 +87,7 @@ class TeachTest {
     @Autowired
     private FakeLlm fakeLlm;
 
+
     private String login() throws Exception {
         String username = "tc_" + UUID.randomUUID().toString().substring(0, 8);
         users.insert(UUID.randomUUID(), username, hasher.hash(PASSWORD));
@@ -177,4 +178,5 @@ class TeachTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("AGENT_TEACH_FAILED"));
     }
+
 }

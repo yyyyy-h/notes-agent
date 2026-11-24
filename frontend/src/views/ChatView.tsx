@@ -235,7 +235,19 @@ export default function ChatView({
       return draftId;
     };
 
+    let retried = false;
+
     await teachStream(termId, {
+      onRetry: (_attempt, reason) => {
+        retried = true;
+        if (draftId !== null) {
+          const id = draftId;
+          setMsgs((prev) => prev.filter((m) => m.id !== id));
+          draftId = null;
+          acc = '';
+        }
+        say('system', `讲解被规则拦下（${reason.split('：')[0]}），正在重写…`, 'warn');
+      },
       onDelta: (delta) => {
         acc += delta;
         const id = ensureDraft();
@@ -261,6 +273,9 @@ export default function ChatView({
             : m,
         );
         persist('agent', result.explanation, meta === undefined ? undefined : { meta });
+        if (retried) {
+          say('system', '（已按规则重写后通过）');
+        }
       },
       onError: (code, message) => {
         settled = true;
@@ -350,6 +365,17 @@ export default function ChatView({
     setFinished(true);
   }
 
+  /** 掌握之后自动进入下一个节点（不用再手动输入"下一个"）。 */
+  async function advance(sessionId: string) {
+    const result = await nextStep(sessionId);
+    if (result.completed) {
+      setFinished(true);
+      say('system', '这个目标的全部前置都已确认，学习完成。', 'ok');
+      return;
+    }
+    await enterCurrent(sessionId);
+  }
+
   /** 自认掌握（R27）：判定未过时你说了算，但证据标记为 self。 */
   async function doSelfConfirm() {
     if (session?.currentTermId === undefined) {
@@ -360,6 +386,7 @@ export default function ChatView({
       await selfConfirm(session.currentTermId);
       say('system', '已标记为掌握（自认，无判定证据）。', 'ok');
       await refresh(session.sessionId);
+      await advance(session.sessionId);
     } catch (cause) {
       say('system', `自认掌握失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
     } finally {
@@ -431,6 +458,7 @@ export default function ChatView({
           sessionStorage.removeItem(RECITATION_KEY);
           say('system', '已确认掌握（有复述与判定证据）。', 'ok');
           await refresh(session.sessionId);
+          await advance(session.sessionId);
         }
       } else if (status === 'confirmed') {
         const result = await nextStep(session.sessionId);

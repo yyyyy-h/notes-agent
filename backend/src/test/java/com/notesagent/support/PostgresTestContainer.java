@@ -20,6 +20,9 @@ public final class PostgresTestContainer {
                     .withDatabaseName("notes")
                     .withUsername("notes")
                     .withPassword("notes-dev-only")
+                    // 每个 Spring 测试上下文都会建自己的连接池；上下文多了会耗尽默认的
+                    // 100 个连接槽（表现为 "remaining connection slots are reserved"）。
+                    .withCommand("postgres", "-c", "max_connections=300")
                     .withInitScript("db/bootstrap/01-create-roles.sql");
 
     static {
@@ -37,5 +40,7 @@ public final class PostgresTestContainer {
         registry.add("spring.datasource.password", () -> "dev-only-business");
         registry.add("spring.flyway.user", () -> "app_migrator");
         registry.add("spring.flyway.password", () -> "dev-only-migrator");
+        // 测试里不需要大连接池：每个上下文 2 个连接，避免互相挤占
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "2");
     }
 }

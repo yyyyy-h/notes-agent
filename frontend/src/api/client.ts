@@ -148,6 +148,8 @@ export const teach = (termId: string) =>
 
 export type TeachStreamHandlers = {
   onDelta: (text: string) => void;
+  /** 上一稿被内核拒绝，服务端正在重写；前端应丢弃当前草稿 */
+  onRetry?: (attempt: number, reason: string) => void;
   onDone: (result: {
     status: string;
     explanation: string;
@@ -210,6 +212,8 @@ function handleBlock(block: string, handlers: TeachStreamHandlers): void {
     const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
     if (event === 'delta') {
       handlers.onDelta(String(payload.text ?? ''));
+    } else if (event === 'retry') {
+      handlers.onRetry?.(Number(payload.attempt ?? 0), String(payload.reason ?? ''));
     } else if (event === 'done') {
       handlers.onDone({
         status: String(payload.status ?? 'explained'),
