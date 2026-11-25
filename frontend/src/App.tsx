@@ -90,8 +90,10 @@ export default function App() {
   }
 
   return (
-    <div className="shell">
-      <ConversationSidebar
+    <div className={`shell ${view === 'chat' ? '' : 'shell-knowledge'}`}>
+      {/* 知识视图（笔记/图谱/复盘/术语库）不显示对话列表：它在这里只是噪音 */}
+      {view === 'chat' && (
+        <ConversationSidebar
         conversations={conversations}
         currentId={currentId}
         onSelect={(id) => {
@@ -100,8 +102,9 @@ export default function App() {
         }}
         onNew={() => void newConversation()}
         onDelete={(id) => void removeConversation(id)}
-        busy={busy}
-      />
+          busy={busy}
+        />
+      )}
 
       <div className={`main-pane ${view === 'chat' ? '' : 'main-pane-scroll'}`}>
         <div className="topbar">

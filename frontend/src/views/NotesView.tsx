@@ -13,26 +13,36 @@ import {
   type Notebook,
   type NoteItem,
 } from '../api/client';
-import Markdown from '../components/Markdown';
 import RichEditor from '../components/RichEditor';
 import { toEditorHtml } from '../lib/markdownToHtml';
 
 /** 当前选中的"柜子"：全部 / 未分类 / 某个笔记本。 */
 type Filter = { kind: 'all' } | { kind: 'unfiled' } | { kind: 'notebook'; id: string };
 
+/** 把富文本正文压成一行摘要（列表里显示）。 */
+function snippet(body: string, limit = 80): string {
+  const text = body
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/[#*`>|-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length <= limit ? text : `${text.slice(0, limit)}…`;
+}
+
 /**
- * 笔记库：左栏笔记本，右栏笔记 + 大编辑器（像 OneNote）。
+ * 笔记库：三栏（笔记本 / 笔记列表 / 正文或编辑器）。
  *
- * 手写支持**直接粘贴截图**：粘贴时上传图片，并在光标处插入 `![图片](/api/notes/images/xxx)`；
- * 渲染时用 fetch + objectURL 加载（token 不进 URL）。
+ * 布局参照 NoteFlow：左边选柜子，中间是带摘要的列表，右边是正文。
+ * 这样"找笔记"和"读笔记"在同一屏完成，不用来回展开折叠。
  */
 export default function NotesView({ onBack }: { onBack: () => void }) {
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [unfiledCount, setUnfiledCount] = useState(0);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [filter, setFilter] = useState<Filter>({ kind: 'all' });
-  const [open, setOpen] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<
     { id: string; title: string; snippet: string; score: number }[]
@@ -71,11 +81,10 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
 
   useEffect(() => {
     void reload();
-    // 只在筛选变化时重新拉取
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter]);
 
-  // 语义搜索：输入停止 300ms 后查询（这是 RAG 用的同一套向量）
+  // 语义搜索（和 RAG 用同一套向量）
   useEffect(() => {
     if (query.trim() === '') {
       setResults([]);
@@ -85,8 +94,7 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const found = await searchNotes(query.trim(), 8);
-          setResults(found.items);
+          setResults((await searchNotes(query.trim(), 8)).items);
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : String(cause));
         } finally {
@@ -97,9 +105,8 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  function currentNotebookId(): string | null {
-    return filter.kind === 'notebook' ? filter.id : null;
-  }
+  const selected = notes.find((n) => n.id === selectedId) ?? null;
+  const total = notebooks.reduce((sum, n) => sum + n.noteCount, 0) + unfiledCount;
 
   function startNew() {
     setEditing({
@@ -107,7 +114,17 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
       title: '',
       body: '',
       bodyFormat: 'html',
-      notebookId: currentNotebookId(),
+      notebookId: filter.kind === 'notebook' ? filter.id : null,
+    });
+  }
+
+  function startEdit(note: NoteItem) {
+    setEditing({
+      id: note.id,
+      title: note.title,
+      body: toEditorHtml(note.body, note.bodyFormat),
+      bodyFormat: 'html',
+      notebookId: note.notebookId ?? null,
     });
   }
 
@@ -122,13 +139,13 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
     setSaving(true);
     setError(null);
     try {
-      const format: 'markdown' | 'html' = editing.bodyFormat;
-      if (editing.id === null) {
-        await createNote(editing.title.trim(), editing.body, editing.notebookId, format);
-      } else {
-        await updateNote(editing.id, editing.title.trim(), editing.body, format);
-      }
+      const saved =
+        editing.id === null
+          ? await createNote(
+              editing.title.trim(), editing.body, editing.notebookId, editing.bodyFormat)
+          : await updateNote(editing.id, editing.title.trim(), editing.body, editing.bodyFormat);
       setEditing(null);
+      setSelectedId(saved.id);
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -186,7 +203,21 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
     }
   }
 
-  const total = notebooks.reduce((sum, n) => sum + n.noteCount, 0) + unfiledCount;
+  const listRows =
+    query.trim() === ''
+      ? notes
+      : results.map((r) => ({
+          id: r.id,
+          title: r.title,
+          body: r.snippet,
+          bodyFormat: 'markdown' as const,
+          status: 'active' as const,
+          source: 'user' as const,
+          termId: null,
+          notebookId: null,
+          createdAt: '',
+          updatedAt: '',
+        }));
 
   return (
     <main className="app wide notes-page">
@@ -211,7 +242,8 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
         </p>
       )}
 
-      <div className="notes-layout">
+      <div className="notes-3col">
+        {/* ① 笔记本 */}
         <aside className="notebook-rail">
           <button
             className={`notebook-item ${filter.kind === 'all' ? 'active' : ''}`}
@@ -264,9 +296,51 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
           </button>
         </aside>
 
-        <section className="notes-main">
-          {editing !== null && (
-            <div className="card note-editor">
+        {/* ② 列表 + 搜索 */}
+        <section className="note-list-pane">
+          <input
+            className="note-search-input"
+            placeholder="搜自己的笔记（语义搜索）…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {searching && <p className="muted">搜索中…</p>}
+          {query.trim() !== '' && !searching && results.length === 0 && (
+            <p className="muted">没有相关笔记</p>
+          )}
+
+          <ul className="note-rows">
+            {listRows.map((n) => (
+              <li
+                key={n.id}
+                className={`note-row ${selectedId === n.id ? 'active' : ''}`}
+                onClick={() => {
+                  setSelectedId(n.id);
+                  setEditing(null);
+                }}
+              >
+                <div className="note-row-title">{n.title}</div>
+                <div className="note-row-snippet">{snippet(n.body)}</div>
+                <div className="note-row-meta">
+                  <span className={`badge ${n.source === 'agent' ? 'status-confirmed' : ''}`}>
+                    {n.source === 'agent' ? 'Agent' : '手写'}
+                  </span>
+                  {n.updatedAt !== '' && <span>{n.updatedAt.slice(0, 10)}</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {query.trim() === '' && notes.length === 0 && (
+            <p className="muted">
+              {filter.kind === 'all' ? '还没有笔记，点「+ 写笔记」开始。' : '这个笔记本还是空的。'}
+            </p>
+          )}
+        </section>
+
+        {/* ③ 正文 / 编辑器 */}
+        <section className="note-content-pane">
+          {editing !== null ? (
+            <>
               <input
                 className="note-title-input"
                 placeholder="标题"
@@ -280,8 +354,7 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
                 onUploadImage={async (file) => {
                   setUploading(true);
                   try {
-                    const uploaded = await uploadNoteImage(file);
-                    return uploaded.url;
+                    return (await uploadNoteImage(file)).url;
                   } catch (cause) {
                     setError(cause instanceof Error ? cause.message : String(cause));
                     return null;
@@ -292,7 +365,7 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
               />
               <div className="row space-between">
                 <span className="muted">
-                  {uploading ? '图片上传中…' : '支持 markdown；粘贴截图会自动上传'}
+                  {uploading ? '图片上传中…' : '粘贴截图会自动上传'}
                 </span>
                 <div className="row" style={{ gap: 8 }}>
                   <button className="ghost" onClick={() => setEditing(null)} disabled={saving}>
@@ -307,115 +380,54 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
                   </button>
                 </div>
               </div>
+            </>
+          ) : selected !== null ? (
+            <>
+              <div className="row space-between note-content-head">
+                <h2>{selected.title}</h2>
+                <div className="row" style={{ gap: 8 }}>
+                  <select
+                    className="note-move"
+                    value={selected.notebookId ?? ''}
+                    onChange={(e) =>
+                      void moveTo(selected.id, e.target.value === '' ? null : e.target.value)
+                    }
+                  >
+                    <option value="">未分类</option>
+                    {notebooks.map((nb) => (
+                      <option key={nb.id} value={nb.id}>
+                        {nb.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="ghost" onClick={() => startEdit(selected)}>
+                    编辑
+                  </button>
+                </div>
+              </div>
+              <p className="muted" style={{ marginTop: 0 }}>
+                {selected.source === 'agent' ? 'Agent 生成' : '手写'} ·{' '}
+                {new Date(selected.updatedAt).toLocaleString()}
+              </p>
+              <RichEditor
+                value={
+                  selected.bodyFormat === 'html'
+                    ? selected.body
+                    : toEditorHtml(selected.body, selected.bodyFormat)
+                }
+                editable={false}
+              />
+            </>
+          ) : (
+            <div className="note-empty">
+              <div className="note-empty-icon">📄</div>
+              <p>选择一篇笔记</p>
+              <p className="muted">从中间列表点一篇，或者新建一篇。</p>
+              <button className="primary" onClick={startNew}>
+                + 新建笔记
+              </button>
             </div>
           )}
-
-          <div className="note-search">
-            <input
-              className="note-search-input"
-              placeholder="搜自己的笔记（语义搜索）…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {searching && <span className="muted">搜索中…</span>}
-            {query.trim() !== '' && !searching && results.length === 0 && (
-              <span className="muted">没有相关笔记</span>
-            )}
-          </div>
-
-          {query.trim() !== '' && (
-            <ul className="list search-results">
-              {results.map((r) => (
-                <li key={r.id} className="note-item">
-                  <div
-                    className="note-head"
-                    onClick={() => {
-                      setFilter({ kind: 'all' });
-                      setQuery('');
-                      setOpen(r.id);
-                    }}
-                  >
-                    <strong>{r.title}</strong>
-                    <span className="badge status-confirmed">{r.score.toFixed(2)}</span>
-                    <span className="muted note-source">点开查看</span>
-                  </div>
-                  {r.snippet !== '' && <p className="muted search-snippet">{r.snippet}</p>}
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {query.trim() === '' && notes.length === 0 && editing === null && (
-            <p className="muted">
-              {filter.kind === 'all'
-                ? '还没有笔记。点「+ 写笔记」自己写，或在学习时采用 Agent 的草稿。'
-                : '这个笔记本还是空的。'}
-            </p>
-          )}
-
-          <ul className="list" hidden={query.trim() !== ''}>
-            {notes.map((n) => (
-              <li key={n.id} className="note-item">
-                <div className="note-head" onClick={() => setOpen(open === n.id ? null : n.id)}>
-                  <strong>{n.title}</strong>
-                  <span
-                    className={`badge ${
-                      n.status === 'draft' ? 'status-queued' : 'status-confirmed'
-                    }`}
-                  >
-                    {n.status === 'draft' ? '草稿' : '已采用'}
-                  </span>
-                  <span className="muted note-source">
-                    {n.source === 'agent' ? 'Agent 生成' : '手写'} ·{' '}
-                    {new Date(n.updatedAt).toLocaleString()}
-                  </span>
-                  <span className="note-toggle">{open === n.id ? '收起' : '展开'}</span>
-                </div>
-                {open === n.id && (
-                  <div className="note-body">
-                    {n.bodyFormat === 'html' ? (
-                      <RichEditor
-                        value={n.body}
-                        editable={false}
-                      />
-                    ) : (
-                      <Markdown text={n.body} />
-                    )}
-                    <div className="row" style={{ marginTop: 10, gap: 8 }}>
-                      <button
-                        className="ghost"
-                        onClick={() =>
-                          setEditing({
-                            id: n.id,
-                            title: n.title,
-                            body: toEditorHtml(n.body, n.bodyFormat),
-                            bodyFormat: 'html',
-                            notebookId: n.notebookId ?? null,
-                          })
-                        }
-                      >
-                        编辑
-                      </button>
-                      <select
-                        className="note-move"
-                        value={n.notebookId ?? ''}
-                        onChange={(e) =>
-                          void moveTo(n.id, e.target.value === '' ? null : e.target.value)
-                        }
-                      >
-                        <option value="">未分类</option>
-                        {notebooks.map((nb) => (
-                          <option key={nb.id} value={nb.id}>
-                            {nb.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
         </section>
       </div>
     </main>
