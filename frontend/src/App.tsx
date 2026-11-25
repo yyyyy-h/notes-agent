@@ -11,6 +11,7 @@ import DashboardView from './views/DashboardView';
 import LoginView from './views/LoginView';
 import GraphView from './views/GraphView';
 import NotesView from './views/NotesView';
+import ReviewView from './views/ReviewView';
 
 /**
  * 应用外壳：左侧对话列表 + 右侧聊天。术语库是它的管理视图。
@@ -19,7 +20,7 @@ import NotesView from './views/NotesView';
  */
 export default function App() {
   const [loggedIn, setLoggedIn] = useState(getToken() !== null);
-  const [view, setView] = useState<'chat' | 'terms' | 'notes' | 'graph'>('chat');
+  const [view, setView] = useState<'chat' | 'terms' | 'notes' | 'graph' | 'review'>('chat');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -120,6 +121,8 @@ export default function App() {
           <NotesView onBack={() => setView('chat')} />
         ) : view === 'graph' ? (
           <GraphView onBack={() => setView('chat')} />
+        ) : view === 'review' ? (
+          <ReviewView onBack={() => setView('chat')} />
         ) : (
           <ChatView
             key={currentId ?? 'none'}
@@ -128,6 +131,7 @@ export default function App() {
             onOpenTerms={() => setView('terms')}
             onOpenNotes={() => setView('notes')}
             onOpenGraph={() => setView('graph')}
+            onOpenReview={() => setView('review')}
           />
         )}
       </div>

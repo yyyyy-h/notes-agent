@@ -123,7 +123,7 @@ public class TermRepository {
 
     public Optional<Term> findById(UUID ownerId, UUID termId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                        "select id, owner_id, definition, status, version, created_at, updated_at "
+                        "select id, owner_id, definition, status, version, confirmed_at, created_at, updated_at "
                                 + "from app.terms where id = ? and owner_id = ? and archived_at is null",
                         TERM_MAPPER, termId, ownerId)
                 .stream().findFirst()
@@ -132,7 +132,7 @@ public class TermRepository {
 
     public List<Term> list(UUID ownerId, int limit) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                        "select id, owner_id, definition, status, version, created_at, updated_at "
+                        "select id, owner_id, definition, status, version, confirmed_at, created_at, updated_at "
                                 + "from app.terms where owner_id = ? and archived_at is null "
                                 + "order by created_at desc limit ?",
                         TERM_MAPPER, ownerId, limit)
@@ -190,7 +190,7 @@ public class TermRepository {
                         rs.getString("kind")),
                 t.ownerId(), t.id());
         return new Term(t.id(), t.ownerId(), t.definition(), t.status(), t.version(),
-                t.createdAt(), t.updatedAt(), names);
+                t.confirmedAt(), t.createdAt(), t.updatedAt(), names);
     }
 
     private static Term mapTerm(ResultSet rs, int rowNum) throws SQLException {
@@ -200,6 +200,8 @@ public class TermRepository {
                 rs.getString("definition"),
                 rs.getString("status"),
                 rs.getInt("version"),
+                rs.getTimestamp("confirmed_at") == null
+                        ? null : rs.getTimestamp("confirmed_at").toInstant(),
                 rs.getTimestamp("created_at").toInstant(),
                 rs.getTimestamp("updated_at").toInstant(),
                 List.of());

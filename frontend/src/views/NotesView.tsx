@@ -7,6 +7,7 @@ import {
   listNotes,
   moveNote,
   renameNotebook,
+  searchNotes,
   updateNote,
   uploadNoteImage,
   type Notebook,
@@ -32,6 +33,11 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
   const [filter, setFilter] = useState<Filter>({ kind: 'all' });
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<
+    { id: string; title: string; snippet: string; score: number }[]
+  >([]);
+  const [searching, setSearching] = useState(false);
 
   const [editing, setEditing] = useState<{
     id: string | null;
@@ -68,6 +74,28 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
     // 只在筛选变化时重新拉取
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter]);
+
+  // 语义搜索：输入停止 300ms 后查询（这是 RAG 用的同一套向量）
+  useEffect(() => {
+    if (query.trim() === '') {
+      setResults([]);
+      return;
+    }
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const found = await searchNotes(query.trim(), 8);
+          setResults(found.items);
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        } finally {
+          setSearching(false);
+        }
+      })();
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [query]);
 
   function currentNotebookId(): string | null {
     return filter.kind === 'notebook' ? filter.id : null;
@@ -282,7 +310,42 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
             </div>
           )}
 
-          {notes.length === 0 && editing === null && (
+          <div className="note-search">
+            <input
+              className="note-search-input"
+              placeholder="搜自己的笔记（语义搜索）…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {searching && <span className="muted">搜索中…</span>}
+            {query.trim() !== '' && !searching && results.length === 0 && (
+              <span className="muted">没有相关笔记</span>
+            )}
+          </div>
+
+          {query.trim() !== '' && (
+            <ul className="list search-results">
+              {results.map((r) => (
+                <li key={r.id} className="note-item">
+                  <div
+                    className="note-head"
+                    onClick={() => {
+                      setFilter({ kind: 'all' });
+                      setQuery('');
+                      setOpen(r.id);
+                    }}
+                  >
+                    <strong>{r.title}</strong>
+                    <span className="badge status-confirmed">{r.score.toFixed(2)}</span>
+                    <span className="muted note-source">点开查看</span>
+                  </div>
+                  {r.snippet !== '' && <p className="muted search-snippet">{r.snippet}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {query.trim() === '' && notes.length === 0 && editing === null && (
             <p className="muted">
               {filter.kind === 'all'
                 ? '还没有笔记。点「+ 写笔记」自己写，或在学习时采用 Agent 的草稿。'
@@ -290,7 +353,7 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
             </p>
           )}
 
-          <ul className="list">
+          <ul className="list" hidden={query.trim() !== ''}>
             {notes.map((n) => (
               <li key={n.id} className="note-item">
                 <div className="note-head" onClick={() => setOpen(open === n.id ? null : n.id)}>

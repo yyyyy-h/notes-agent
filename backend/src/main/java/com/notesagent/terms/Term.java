@@ -11,6 +11,7 @@ public record Term(
         String definition,
         String status,
         int version,
+        Instant confirmedAt,
         Instant createdAt,
         Instant updatedAt,
         List<Name> names) {

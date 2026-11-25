@@ -161,6 +161,20 @@ scripts/          verify.sh / verify-frontend.sh / verify-agent.sh / push.sh
 - 相似度低于 0.45 的一律丢掉（实测：相关约 0.65，无关 0.34–0.39）；
 - 检索接口 `GET /api/notes/search?q=` 也可以直接用来搜自己的笔记。
 
+## 复盘周报（确定性统计）
+
+`GET /api/review/weekly` 返回最近 7 天：
+
+| 字段 | 含义 |
+|---|---|
+| `newTerms` | 新接触的概念 |
+| `masteredThisWeek` / `masteredTotal` | 本周掌握 / 累计掌握 |
+| `stuck` | 卡住的（blocked / parked） |
+| `nextUp` | 待解释队列的前 5 个 |
+| `stats` | 讲解 / 复述 / 判定 / 通过率 / 新增笔记 |
+
+**全部由内核 SQL 算出**，不调模型——学习进度不能由模型"编"。
+
 ## 容器化部署（一条命令起全套）
 
 ```bash

@@ -552,3 +552,26 @@ export type GraphEdge = { from: string; to: string; type: string; layer: 'plan' 
 
 export const listGraph = () =>
   api<{ nodes: GraphNode[]; edges: GraphEdge[]; layout?: string }>('/api/graph');
+
+
+// ---------- 复盘周报 ----------
+
+export type WeeklyReview = {
+  since: string;
+  days: number;
+  newTerms: string[];
+  masteredThisWeek: string[];
+  masteredTotal: number;
+  stuck: string[];
+  nextUp: string[];
+  stats: {
+    explanations: number;
+    restatements: number;
+    judgements: number;
+    judgementsPassed: number;
+    notesAdded: number;
+  };
+  headline: string;
+};
+
+export const weeklyReview = () => api<WeeklyReview>('/api/review/weekly');
