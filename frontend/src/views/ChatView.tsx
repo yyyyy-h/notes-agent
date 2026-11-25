@@ -112,17 +112,9 @@ const EDGE_LABEL: Record<string, string> = {
 export default function ChatView({
   conversationId,
   onConversationTouched,
-  onOpenTerms,
-  onOpenNotes,
-  onOpenGraph,
-  onOpenReview,
 }: {
   conversationId: string | null;
   onConversationTouched: () => void;
-  onOpenTerms: () => void;
-  onOpenNotes: () => void;
-  onOpenGraph: () => void;
-  onOpenReview: () => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
@@ -665,20 +657,7 @@ export default function ChatView({
             {term !== null && <span className={`badge status-${status}`}>{status}</span>}
           </div>
         </div>
-        <div className="row" style={{ gap: 8 }}>
-          <button className="ghost" onClick={onOpenReview}>
-            复盘
-          </button>
-          <button className="ghost" onClick={onOpenGraph}>
-            图谱
-          </button>
-          <button className="ghost" onClick={onOpenNotes}>
-            笔记
-          </button>
-          <button className="ghost" onClick={onOpenTerms}>
-            术语库
-          </button>
-        </div>
+
       </header>
 
       <div className="chat-scroll">

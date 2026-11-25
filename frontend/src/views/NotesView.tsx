@@ -35,7 +35,7 @@ function snippet(body: string, limit = 80): string {
  * 布局参照 NoteFlow：左边选柜子，中间是带摘要的列表，右边是正文。
  * 这样"找笔记"和"读笔记"在同一屏完成，不用来回展开折叠。
  */
-export default function NotesView({ onBack }: { onBack: () => void }) {
+export default function NotesView() {
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [unfiledCount, setUnfiledCount] = useState(0);
   const [notes, setNotes] = useState<NoteItem[]>([]);
@@ -229,9 +229,6 @@ export default function NotesView({ onBack }: { onBack: () => void }) {
         <div className="row" style={{ gap: 8 }}>
           <button className="primary" onClick={startNew}>
             + 写笔记
-          </button>
-          <button className="ghost" onClick={onBack}>
-            回到对话
           </button>
         </div>
       </div>

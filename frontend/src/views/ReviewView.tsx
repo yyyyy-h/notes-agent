@@ -8,7 +8,7 @@ import { weeklyReview, type WeeklyReview } from '../api/client';
  * · "我学了几个、掌握了几个"必须可信，不能由模型编；
  * · 同一份数据任何人算都一样，方便和上周对比。
  */
-export default function ReviewView({ onBack }: { onBack: () => void }) {
+export default function ReviewView() {
   const [data, setData] = useState<WeeklyReview | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,7 +26,6 @@ export default function ReviewView({ onBack }: { onBack: () => void }) {
     return (
       <main className="app wide notes-page">
         <p className="error" role="alert">{error}</p>
-        <button className="ghost" onClick={onBack}>回到对话</button>
       </main>
     );
   }
@@ -51,9 +50,6 @@ export default function ReviewView({ onBack }: { onBack: () => void }) {
           <div className="eyebrow">复盘</div>
           <h1>最近 {data.days} 天</h1>
         </div>
-        <button className="ghost" onClick={onBack}>
-          回到对话
-        </button>
       </div>
 
       <div className="card review-headline">{data.headline}</div>

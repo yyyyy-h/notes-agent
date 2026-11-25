@@ -60,7 +60,20 @@ describe('CSS 不变量', () => {
   it('笔记是三栏布局（笔记本 / 列表 / 正文）', () => {
     const block = rule('.notes-3col');
     expect(block).toContain('grid-template-columns');
-    expect(block).toContain('200px');
+    expect(block).toContain('232px');
     expect(block).toContain('360px');
+  });
+});
+
+describe('导航不变量', () => {
+  it('rail 常驻 64px，且知识库入口只在 rail 里（对话侧栏不再重复）', () => {
+    expect(rule('.rail')).toContain('width: 64px');
+    const app = readFileSync(join(process.cwd(), 'src', 'App.tsx'), 'utf8');
+    // 对话侧栏只在 chat 视图渲染
+    expect(app).toMatch(/view === 'chat' && \(\s*<ConversationSidebar/);
+    // 侧栏里不应再出现知识库分区
+    const sidebar = readFileSync(
+      join(process.cwd(), 'src', 'views', 'ConversationSidebar.tsx'), 'utf8');
+    expect(sidebar).not.toContain('知识库');
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { addAlias, createTerm, listTerms, type Term } from '../api/client';
 
 /** 术语库：管理术语（建、查状态、入队）。学习入口在聊天里。 */
-export default function DashboardView({ onBack }: { onBack: () => void }) {
+export default function DashboardView() {
   const [terms, setTerms] = useState<Term[]>([]);
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -44,9 +44,6 @@ export default function DashboardView({ onBack }: { onBack: () => void }) {
           <div className="eyebrow">管理</div>
           <h1>术语库</h1>
         </div>
-        <button className="ghost" onClick={onBack}>
-          回到对话
-        </button>
       </div>
 
       <p className="hint">

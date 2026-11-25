@@ -1532,14 +1532,15 @@ button.ghost {
 
 .notes-3col {
   display: grid;
-  grid-template-columns: 200px 360px minmax(0, 1fr);
+  /* 第一栏宽度与 rail 一起构成"三层"：rail 64 / 笔记本 232 / 列表 360 / 正文 */
+  grid-template-columns: 232px 360px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1200px) {
   .notes-3col {
-    grid-template-columns: 160px minmax(0, 1fr);
+    grid-template-columns: 200px minmax(0, 1fr);
   }
   .note-content-pane {
     grid-column: 1 / -1;
@@ -1641,3 +1642,66 @@ button.ghost {
   font-size: 32px;
   margin-bottom: 10px;
 }
+
+/* ---------- 左侧一级导航（rail）---------- */
+
+.rail {
+  width: 64px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 0;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.rail-logo {
+  width: 36px;
+  height: 36px;
+  margin-bottom: 10px;
+  border: none;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  font-size: 16px;
+  cursor: default;
+}
+
+.rail-item {
+  width: 42px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.rail-item svg {
+  width: 21px;
+  height: 21px;
+  /* 描边风格：比实心块清爽，也和整体 UI 一致 */
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rail-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.rail-item.active {
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+

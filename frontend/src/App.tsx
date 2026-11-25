@@ -6,6 +6,7 @@ import {
   listConversations,
 } from './api/client';
 import ChatView from './views/ChatView';
+import AppRail, { type RailView } from './components/AppRail';
 import ConversationSidebar from './views/ConversationSidebar';
 import DashboardView from './views/DashboardView';
 import LoginView from './views/LoginView';
@@ -20,7 +21,7 @@ import ReviewView from './views/ReviewView';
  */
 export default function App() {
   const [loggedIn, setLoggedIn] = useState(getToken() !== null);
-  const [view, setView] = useState<'chat' | 'terms' | 'notes' | 'graph' | 'review'>('chat');
+  const [view, setView] = useState<RailView>('chat');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -90,18 +91,21 @@ export default function App() {
   }
 
   return (
-    <div className={`shell ${view === 'chat' ? '' : 'shell-knowledge'}`}>
-      {/* 知识视图（笔记/图谱/复盘/术语库）不显示对话列表：它在这里只是噪音 */}
+    <div className="shell">
+      {/* 一级导航：知识库入口只在这里，不在对话侧栏、也不在页面右上角 */}
+      <AppRail view={view} onChange={setView} />
+
+      {/* 侧栏是"上下文相关"的：聊天时是对话列表，其它视图不占位 */}
       {view === 'chat' && (
         <ConversationSidebar
-        conversations={conversations}
-        currentId={currentId}
-        onSelect={(id) => {
-          setCurrentId(id);
-          setView('chat');
-        }}
-        onNew={() => void newConversation()}
-        onDelete={(id) => void removeConversation(id)}
+          conversations={conversations}
+          currentId={currentId}
+          onSelect={(id) => {
+            setCurrentId(id);
+            setView('chat');
+          }}
+          onNew={() => void newConversation()}
+          onDelete={(id) => void removeConversation(id)}
           busy={busy}
         />
       )}
@@ -119,22 +123,18 @@ export default function App() {
           </button>
         </div>
         {view === 'terms' ? (
-          <DashboardView onBack={() => setView('chat')} />
+          <DashboardView />
         ) : view === 'notes' ? (
-          <NotesView onBack={() => setView('chat')} />
+          <NotesView />
         ) : view === 'graph' ? (
-          <GraphView onBack={() => setView('chat')} />
+          <GraphView />
         ) : view === 'review' ? (
-          <ReviewView onBack={() => setView('chat')} />
+          <ReviewView />
         ) : (
           <ChatView
             key={currentId ?? 'none'}
             conversationId={currentId}
             onConversationTouched={() => void reload()}
-            onOpenTerms={() => setView('terms')}
-            onOpenNotes={() => setView('notes')}
-            onOpenGraph={() => setView('graph')}
-            onOpenReview={() => setView('review')}
           />
         )}
       </div>

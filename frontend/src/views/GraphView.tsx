@@ -37,7 +37,7 @@ const CANVAS_H = 780;
  * 没有任何关系的节点放在最后的"未关联"区。
  * 知识层关系用虚线画，和计划层区分开。
  */
-export default function GraphView({ onBack }: { onBack: () => void }) {
+export default function GraphView() {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -163,9 +163,6 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
           <div className="eyebrow">知识库</div>
           <h1>知识图谱（{nodes.length} 个节点 / {edges.length} 条关系）</h1>
         </div>
-        <button className="ghost" onClick={onBack}>
-          回到对话
-        </button>
       </div>
 
       {error !== null && <p className="error" role="alert">{error}</p>}
