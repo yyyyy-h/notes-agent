@@ -1,19 +1,28 @@
-# 本地开发用 PostgreSQL。
-# 用法： docker compose up -d db
-# 首次初始化时会自动执行 backend/src/main/resources/db/bootstrap 下的脚本（创建三个角色）。
+# ============================================================
+# 本地/单机部署：一条命令起全套
+#   docker compose up -d --build
+#
+# 三个服务：
+#   db      PostgreSQL 17 + pgvector（首次初始化时创建三个角色）
+#   agent   Python 思考层（只在内网，不对外暴露端口）
+#   backend Java 内核 + 前端静态资源（对外只有 8080）
+#
+# 密钥：默认读 .env.docker（不存在时用空值，功能自动降级为 fail-closed）。
+# 真实密钥**不要**提交进仓库。
+# ============================================================
+
 services:
   db:
-    # pgvector 版（同一个 PostgreSQL 17 内核，额外带 vector 扩展）
     image: pgvector/pgvector:pg17
     container_name: notes-agent-db
+    restart: unless-stopped
     environment:
       POSTGRES_DB: notes
       POSTGRES_USER: notes
-      POSTGRES_PASSWORD: notes-dev-only
-      # 让 initdb 用 UTF8 + 明确的排序规则，避免默认值因平台而异
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-notes-dev-only}
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
     ports:
-      - "5432:5432"
+      - "${DB_PORT:-5432}:5432"
     volumes:
       - dbdata:/var/lib/postgresql/data
       - ./backend/src/main/resources/db/bootstrap:/docker-entrypoint-initdb.d:ro
@@ -22,6 +31,60 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  agent:
+    build:
+      context: .
+      dockerfile: agent-service/Dockerfile
+    container_name: notes-agent-agent
+    restart: unless-stopped
+    environment:
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-flash}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.siliconflow.cn/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+    healthcheck:
+      test:
+        ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/v1/health', timeout=2).status == 200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 5
+    # 不 publish 端口：只有 backend 能访问它
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: notes-agent-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      agent:
+        condition: service_started
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/notes
+      DB_USER: app_business
+      DB_PASSWORD: ${APP_BUSINESS_PASSWORD:-dev-only-business}
+      DB_MIGRATION_USER: app_migrator
+      DB_MIGRATION_PASSWORD: ${APP_MIGRATOR_PASSWORD:-dev-only-migrator}
+      LLM_ENABLED: ${LLM_ENABLED:-true}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-flash}
+      AGENT_ENABLED: ${AGENT_ENABLED:-true}
+      # 容器内用服务名访问思考层（不是 127.0.0.1）
+      AGENT_BASE_URL: http://agent:8001
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.siliconflow.cn/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      TZ: Asia/Shanghai
+    ports:
+      - "${APP_PORT:-8080}:8080"
 
 volumes:
   dbdata:

@@ -1,0 +1,15 @@
+# 构建上下文排除项：镜像里会自己装依赖、自己构建
+**/node_modules
+**/dist
+**/target
+.git
+.gitignore
+.env.docker
+.env.local
+**/*.log
+**/.venv
+**/__pycache__
+**/.pytest_cache
+backend/target
+backups
+docs

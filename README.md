@@ -144,6 +144,27 @@ scripts/          verify.sh / verify-frontend.sh / verify-agent.sh / push.sh
 | **opencc4j** | **繁简体字形查重（幂等/冪等）** | **Apache-2.0** |
 | Testcontainers / ArchUnit | 测试基础设施 | MIT / Apache-2.0 |
 
+## 容器化部署（一条命令起全套）
+
+```bash
+cp .env.docker.example .env.docker   # 填入 LLM_API_KEY / EMBEDDING_API_KEY（可留空，功能会降级）
+bash scripts/docker-up.sh
+# → http://localhost:8080
+```
+
+| 服务 | 镜像 | 说明 |
+|---|---|---|
+| `db` | `pgvector/pgvector:pg17` | PostgreSQL 17 + pgvector，首次启动建三个角色 |
+| `agent` | 本地构建（python:3.12-slim） | Python 思考层，**不对外暴露端口**，只有 backend 能访问 |
+| `backend` | 本地构建（三阶段：node → maven → jre） | Java 内核 + 前端静态资源，对外只有 8080 |
+
+要点：
+
+- 前端在镜像构建阶段用 `vite build` 产出，打进 jar 的 `resources/static`；
+- 容器内访问思考层用服务名 `agent:8001`，不是 `127.0.0.1`；
+- 数据库口令、LLM 密钥全部走环境变量，**不写进镜像**；
+- `.env.docker` 已在 `.gitignore` 里，不会被提交。
+
 ## 两条门禁（都必须绿）
 
 ```bash
