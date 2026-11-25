@@ -13,6 +13,12 @@ public interface AnswerPort {
     record Answer(String answer, List<String> newTerms) {
     }
 
+    /** 带"参考材料"的答疑（默认忽略材料，实现可按需覆盖）。 */
+    default Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
+                       String mode, java.util.List<com.notesagent.retrieval.Material> materials) {
+        return ask(ownerId, termName, question, remainingBudget, mode);
+    }
+
     /** @param mode brief | deep */
     Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
                String mode);

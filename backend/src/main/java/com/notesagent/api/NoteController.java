@@ -4,6 +4,7 @@ import com.notesagent.notes.Note;
 import com.notesagent.notes.NoteAdoptService;
 import com.notesagent.notes.NoteDraftService;
 import com.notesagent.notes.NoteService;
+import com.notesagent.embedding.NoteSearchService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -41,12 +42,14 @@ public class NoteController {
     private final NoteService notes;
     private final NoteDraftService drafts;
     private final NoteAdoptService adopts;
+    private final NoteSearchService search;
 
     public NoteController(NoteService notes, NoteDraftService drafts,
-                          NoteAdoptService adopts) {
+                          NoteAdoptService adopts, NoteSearchService search) {
         this.notes = notes;
         this.drafts = drafts;
         this.adopts = adopts;
+        this.search = search;
     }
 
     @PostMapping
@@ -66,6 +69,26 @@ public class NoteController {
                 ? null : UUID.fromString(notebookId);
         List<Map<String, Object>> items =
                 notes.list(notebook, unfiledOnly).stream().map(NoteController::toJson).toList();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("items", items);
+        body.put("total", items.size());
+        return body;
+    }
+
+    /** 语义检索自己的笔记（也是讲解时"参考材料"的来源）。 */
+    @GetMapping("/search")
+    public Map<String, Object> search(
+            @org.springframework.web.bind.annotation.RequestParam String q,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "5") int limit) {
+        var hits = search.search(q, limit);
+        List<Map<String, Object>> items = hits.stream().map(h -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", h.noteId().toString());
+            m.put("title", h.title());
+            m.put("snippet", h.snippet());
+            m.put("score", h.similarity());
+            return m;
+        }).toList();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("items", items);
         body.put("total", items.size());

@@ -30,14 +30,17 @@ public class AskService {
     private final TermIntakeService intake;
     private final StepRepository steps;
     private final BudgetValidator budget;
+    private final com.notesagent.retrieval.MaterialService materials;
 
     public AskService(AnswerPort port, TermRepository terms, TermIntakeService intake,
-                      StepRepository steps, BudgetValidator budget) {
+                      StepRepository steps, BudgetValidator budget,
+                        com.notesagent.retrieval.MaterialService materials) {
         this.port = port;
         this.terms = terms;
         this.intake = intake;
         this.steps = steps;
         this.budget = budget;
+        this.materials = materials;
     }
 
     public Map<String, Object> ask(UUID termId, String question, String mode) {
@@ -53,7 +56,8 @@ public class AskService {
         int remaining = Math.max(0, budget.maxNewTermsPerSegment() - used);
 
         String normalizedMode = "deep".equals(mode) ? "deep" : "brief";
-        AnswerPort.Answer answer = port.ask(ownerId, display, question, remaining, normalizedMode);
+        var refs = materials.forQuery(question, 3);
+        AnswerPort.Answer answer = port.ask(ownerId, display, question, remaining, normalizedMode, refs);
 
         // 答疑是用户主动追问：预算/未定义词都降级为**警告**，不整段失败
         List<String> warnings = new ArrayList<>();
@@ -92,7 +96,8 @@ public class AskService {
                 "answer", answer.answer(),
                 "mode", normalizedMode,
                 "newTerms", introduced,
-                "warnings", warnings);
+                "warnings", warnings,
+                "materials", materials.titles(refs));
     }
 
     /** 收集"用了但没声明"的已登记术语：**返回警告**，不打断回答。 */

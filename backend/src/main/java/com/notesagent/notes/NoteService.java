@@ -18,9 +18,11 @@ public class NoteService {
     private static final int LIST_LIMIT = 100;
 
     private final NoteRepository notes;
+    private final com.notesagent.embedding.NoteSearchService search;
 
-    public NoteService(NoteRepository notes) {
+    public NoteService(NoteRepository notes, com.notesagent.embedding.NoteSearchService search) {
         this.notes = notes;
+        this.search = search;
     }
 
     public Note create(String title, String body, java.util.UUID notebookId) {
@@ -31,7 +33,10 @@ public class NoteService {
         UUID ownerId = TenantContext.require();
         UUID id = UUID.randomUUID();
         notes.insert(id, ownerId, title, body == null ? "" : body, notebookId, bodyFormat);
-        return notes.findById(ownerId, id).orElseThrow(() -> notFound());
+        Note created = notes.findById(ownerId, id).orElseThrow(() -> notFound());
+        // 建向量供检索（失败不影响保存）
+        search.indexNote(ownerId, created);
+        return created;
     }
 
     public List<Note> list(UUID notebookId, boolean unfiledOnly) {
@@ -60,7 +65,9 @@ public class NoteService {
         if (rows == 0) {
             throw notFound();
         }
-        return notes.findById(ownerId, id).orElseThrow(NoteService::notFound);
+        Note updated = notes.findById(ownerId, id).orElseThrow(NoteService::notFound);
+        search.indexNote(ownerId, updated);
+        return updated;
     }
 
     public void move(UUID id, UUID notebookId) {

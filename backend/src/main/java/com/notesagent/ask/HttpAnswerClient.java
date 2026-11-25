@@ -39,9 +39,21 @@ public class HttpAnswerClient implements AnswerPort {
     @Override
     public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
                       String mode) {
+        return ask(ownerId, termName, question, remainingBudget, mode, java.util.List.of());
+    }
+
+    @Override
+    public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
+                      String mode, java.util.List<com.notesagent.retrieval.Material> materials) {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", termName));
         facts.put("question", question);
+        if (materials != null && !materials.isEmpty()) {
+            facts.put("materials", materials.stream()
+                    .map(m -> Map.of("source", m.source(), "text", m.text(),
+                            "score", m.score()))
+                    .toList());
+        }
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("request_id", UUID.randomUUID().toString());

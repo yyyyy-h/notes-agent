@@ -321,3 +321,17 @@ def test_ask_deep_mode_reaches_prompt() -> None:
     })
     _, user = service.build_user_prompt(req)
     assert "deep（展开细讲）" in user
+
+
+def test_ask_prompt_includes_note_materials() -> None:
+    base = _ask_request()
+    from app.contract import Material
+
+    facts = base.facts.model_copy(update={
+        "materials": [Material(source="幂等笔记", text="幂等：同一请求重复执行结果不变", score=0.82)]
+    })
+    req = base.model_copy(update={"facts": facts})
+    _, user = service.build_user_prompt(req)
+    assert "学习者自己的笔记" in user
+    assert "出自《幂等笔记》" in user
+    assert "不要照抄" in user

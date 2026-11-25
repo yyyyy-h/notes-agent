@@ -44,17 +44,20 @@ public class TeachService {
     private final BudgetValidator budget;
     private final ObjectProvider<AuditPort> auditProvider;
     private final TermRepository terms;
+    private final com.notesagent.retrieval.MaterialService materials;
 
     public TeachService(ObjectProvider<ExplanationProposer> proposerProvider,
                         ExplanationService explanations, StepRepository steps,
                         BudgetValidator budget, ObjectProvider<AuditPort> auditProvider,
-                        TermRepository terms) {
+                        TermRepository terms,
+                        com.notesagent.retrieval.MaterialService materials) {
         this.proposerProvider = proposerProvider;
         this.explanations = explanations;
         this.steps = steps;
         this.budget = budget;
         this.auditProvider = auditProvider;
         this.terms = terms;
+        this.materials = materials;
     }
 
     // ---------- 一次性 ----------
@@ -63,15 +66,18 @@ public class TeachService {
         UUID ownerId = TenantContext.require();
         ExplanationProposer proposer = requireProposer();
         int remaining = remainingBudget(ownerId, termId);
+        String termName = displayName(ownerId, termId);
+        var refs = materials.forQuery(termName, 3);
 
         String lastError = null;
         for (int attempt = 0; attempt <= MAX_KERNEL_RETRIES; attempt++) {
             ExplanationProposer.Proposal proposal =
-                    proposer.propose(ownerId, termId, remaining, lastError);
+                    proposer.propose(ownerId, termId, remaining, lastError, refs);
             try {
                 Map<String, Object> result = commit(termId, proposal);
                 Map<String, Object> body = new LinkedHashMap<>(result);
                 body.put("agentAttempts", attempt + 1);
+                body.put("materials", materials.titles(refs));
                 return body;
             } catch (ApiException e) {
                 if (isRetryable(e.code())) {
@@ -142,6 +148,7 @@ public class TeachService {
         }
 
         int remaining = remainingBudget(ownerId, termId);
+        var refs = materials.forQuery(displayName(ownerId, termId), 3);
         String lastError = null;
 
         for (int attempt = 0; attempt <= MAX_KERNEL_RETRIES; attempt++) {
@@ -154,7 +161,7 @@ public class TeachService {
             ExplanationTextExtractor extractor = new ExplanationTextExtractor();
             final int[] emitted = {0};
 
-            String raw = proposer.streamPropose(ownerId, termId, remaining, lastError, chunk -> {
+            String raw = proposer.streamPropose(ownerId, termId, remaining, lastError, refs, chunk -> {
                 String visible = extractor.accept(chunk);
                 if (visible != null && visible.length() > emitted[0]) {
                     String delta = visible.substring(emitted[0]);
@@ -175,6 +182,7 @@ public class TeachService {
                 Map<String, Object> done = new LinkedHashMap<>(result);
                 done.put("status", "explained");
                 done.put("agentAttempts", attempt + 1);
+                done.put("materials", materials.titles(refs));
                 sink.send("done", done);
 
                 // 审计放在 done 之后：不拖慢用户看到讲解，失败也不影响
@@ -229,6 +237,13 @@ public class TeachService {
         body.put("explanation", proposal.explanation());
         body.put("newTerms", declared.stream().map(ExplanationService.NewTerm::name).toList());
         return body;
+    }
+
+    private String displayName(UUID ownerId, UUID termId) {
+        return terms.findById(ownerId, termId)
+                .flatMap(t -> t.names().stream().filter(Term.Name::canonical)
+                        .map(Term.Name::display).findFirst())
+                .orElse("");
     }
 
     /** 讲解落库后审计：找出"被引入但没声明"的概念词，只提示不阻断。 */

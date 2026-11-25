@@ -1,0 +1,160 @@
+package com.notesagent.embedding;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.http.MediaType.APPLICATION_JSON;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.notesagent.auth.PasswordHasher;
+import com.notesagent.auth.UserRepository;
+import com.notesagent.retrieval.Material;
+import com.notesagent.retrieval.MaterialService;
+import com.notesagent.support.PostgresTestContainer;
+import com.notesagent.tenant.TenantContext;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+/**
+ * 笔记检索（RAG 的检索侧）。
+ *
+ * <p>端到端路径：写笔记（自动建向量）→ 语义搜索命中 → 检索结果能变成"材料"喂给模型。
+ */
+@SpringBootTest(properties = {"embedding.enabled=true", "agent.enabled=true"})
+@AutoConfigureMockMvc
+@Import(NoteSearchTest.StubEmbedding.class)
+class NoteSearchTest {
+
+    /** 假嵌入：按关键字给出不同方向，够验证"能召回、能排序"。 */
+    static class StubPort implements EmbeddingPort {
+        @Override
+        public Result embed(String text) {
+            float[] v = new float[1024];
+            if (text.contains("幂等")) {
+                v[0] = 1f;
+            } else if (text.contains("线程")) {
+                v[1] = 1f;
+            } else {
+                v[2] = 1f;
+            }
+            return new Result(v, "stub", 1024);
+        }
+
+        @Override
+        public boolean enabled() {
+            return true;
+        }
+    }
+
+    @TestConfiguration
+    static class StubEmbedding {
+        @Bean
+        @Primary
+        StubPort stubPort() {
+            return new StubPort();
+        }
+    }
+
+    private static final String PASSWORD = "correct-horse-1";
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        PostgresTestContainer.registerProperties(registry);
+    }
+
+    @Autowired
+    private MockMvc mvc;
+    @Autowired
+    private UserRepository users;
+    @Autowired
+    private PasswordHasher hasher;
+    @Autowired
+    private ObjectMapper objectMapper;
+    @Autowired
+    private MaterialService materials;
+
+    private String token;
+    private UUID ownerId;
+
+    private String login() throws Exception {
+        String username = "ns_" + UUID.randomUUID().toString().substring(0, 8);
+        ownerId = UUID.randomUUID();
+        users.insert(ownerId, username, hasher.hash(PASSWORD));
+        MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
+                        .content("{\"username\":\"%s\",\"password\":\"%s\"}"
+                                .formatted(username, PASSWORD)))
+                .andExpect(status().isOk()).andReturn();
+        token = objectMapper.readTree(r.getResponse().getContentAsString()).get("token").asText();
+        return token;
+    }
+
+    private void createNote(String title, String body) throws Exception {
+        mvc.perform(post("/api/notes").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("title", title, "body", body))))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("写笔记后能被语义搜索命中（只命中相关的）")
+    void searchHitsRelevantNote() throws Exception {
+        login();
+        createNote("幂等笔记", "<p>幂等：同一请求重复执行结果不变</p>");
+        createNote("线程笔记", "<p>线程：进程内的执行流</p>");
+
+        mvc.perform(get("/api/notes/search").param("q", "幂等是什么")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].title").value("幂等笔记"))
+                .andExpect(jsonPath("$.items[0].score").exists());
+    }
+
+    @Test
+    @DisplayName("笔记正文的 HTML 标签不会污染检索结果摘要")
+    void snippetStripsHtml() throws Exception {
+        login();
+        createNote("标签笔记", "<h2>标题</h2><p>正文内容</p>");
+
+        MvcResult r = mvc.perform(get("/api/notes/search").param("q", "正文")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn();
+        String snippet = objectMapper.readTree(r.getResponse().getContentAsString())
+                .get("items").get(0).get("snippet").asText();
+        assertThat(snippet).doesNotContain("<p>").doesNotContain("<h2>");
+    }
+
+    @Test
+    @DisplayName("检索结果能变成材料（低相似度的被过滤掉）")
+    void materialsAreBuiltFromHits() throws Exception {
+        login();
+        try {
+            createNote("幂等笔记", "<p>幂等：同一请求重复执行结果不变</p>");
+            TenantContext.set(ownerId);
+            List<Material> refs = materials.forQuery("幂等", 3);
+            assertThat(refs).isNotEmpty();
+            assertThat(refs.get(0).source()).isEqualTo("幂等笔记");
+            // 相似度阈值：无关主题不会被当成材料
+            assertThat(materials.forQuery("线程", 3))
+                    .allSatisfy(m -> assertThat(m.source()).isNotEqualTo("幂等笔记"));
+        } finally {
+            TenantContext.clear();
+        }
+    }
+}

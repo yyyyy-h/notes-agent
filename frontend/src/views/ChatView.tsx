@@ -325,6 +325,9 @@ export default function ChatView({
         if (retried) {
           say('system', '（已按规则重写后通过）');
         }
+        if ((result.materials ?? []).length > 0) {
+          say('system', `参考了你的笔记：${(result.materials as string[]).join('、')}`, 'ok');
+        }
       },
       onAudit: (suspected) => {
         const id = nextId();
@@ -539,6 +542,9 @@ export default function ChatView({
         : (mode === 'deep' ? '展开 · 不影响学习进度' : '答疑 · 不影响学习进度'),
     } as Msg]);
     persist('agent', result.answer, { meta: '答疑' });
+    if ((result.materials ?? []).length > 0) {
+      say('system', `参考了你的笔记：${(result.materials as string[]).join('、')}`, 'ok');
+    }
   }
 
   async function send() {

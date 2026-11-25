@@ -158,6 +158,8 @@ export type TeachStreamHandlers = {
     newTerms: string[];
     newTermIds?: string[];
     newTermCount: number;
+    /** 本次讲解参考了哪些笔记（RAG 命中） */
+    materials?: string[];
   }) => void;
   onError: (code: string, message: string) => void;
 };
@@ -230,6 +232,7 @@ function handleBlock(block: string, handlers: TeachStreamHandlers): void {
         newTerms: (payload.newTerms as string[] | undefined) ?? [],
         newTermIds: (payload.newTermIds as string[] | undefined) ?? [],
         newTermCount: Number(payload.newTermCount ?? 0),
+        materials: (payload.materials as string[] | undefined) ?? [],
       });
     } else if (event === 'error') {
       handlers.onError(String(payload.code ?? 'AGENT_ERROR'), String(payload.message ?? '未知错误'));
@@ -297,7 +300,15 @@ export const adoptNote = (noteId: string) =>
 
 /** 追问：答疑不改变学习状态。 */
 export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = 'brief') =>
-  api<{ termId: string; status: string; answer: string; newTerms: string[]; mode: string }>(
+  api<{
+    termId: string;
+    status: string;
+    answer: string;
+    newTerms: string[];
+    mode: string;
+    warnings?: string[];
+    materials?: string[];
+  }>(
     `/api/terms/${termId}/ask`,
     { method: 'POST', body: JSON.stringify({ question, style: mode }) },
   );
@@ -474,6 +485,12 @@ export type NoteItem = {
 export type Notebook = { id: string; name: string; noteCount: number };
 
 /** 笔记列表：可按笔记本过滤（unfiled 只看未分类）。 */
+/** 语义检索自己的笔记 */
+export const searchNotes = (q: string, limit = 5) =>
+  api<{ items: { id: string; title: string; snippet: string; score: number }[]; total: number }>(
+    `/api/notes/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+  );
+
 export const listNotes = (filter?: { notebookId?: string; unfiled?: boolean }) => {
   const params = new URLSearchParams();
   if (filter?.notebookId !== undefined) {
