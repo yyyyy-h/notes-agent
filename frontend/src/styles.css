@@ -1265,6 +1265,7 @@ button.ghost {
 
 .note-body-preview {
   padding: 14px;
+  min-height: 420px;
   background: var(--surface-2);
   overflow-y: auto;
 }
@@ -1361,8 +1362,8 @@ button.ghost {
 }
 
 .rich-content {
-  /* 固定高度：写多写少编辑区都一样大，多出来的内容在框内滚动 */
-  height: 440px;
+  /* 高度跟随视口（大屏更高），但始终是确定高度：写多写少编辑区都不变 */
+  height: clamp(420px, calc(100dvh - 340px), 1200px);
   box-sizing: border-box;
   overflow-y: auto;
   padding: 14px 16px;
@@ -1438,7 +1439,8 @@ button.ghost {
 /* 其它页面居中是有意的（表单类），笔记页是"工作台"，应该贴左侧对齐，
    否则一开编辑器、内容一变化，整块就会左右跳。 */
 .notes-page {
-  max-width: 1180px;
+  /* 笔记是工作台：铺满可用宽度，不要留一条大空白 */
+  max-width: none;
   margin-left: 0;
   margin-right: 0;
   padding-left: 28px;
@@ -1528,7 +1530,7 @@ button.ghost {
 
 .notes-3col {
   display: grid;
-  grid-template-columns: 180px 330px minmax(0, 1fr);
+  grid-template-columns: 200px 360px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -1553,7 +1555,7 @@ button.ghost {
   border-radius: var(--radius);
   background: var(--surface);
   padding: 10px;
-  max-height: calc(100dvh - 220px);
+  max-height: calc(100dvh - 190px);
   overflow-y: auto;
 }
 

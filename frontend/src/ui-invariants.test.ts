@@ -40,13 +40,15 @@ describe('CSS 不变量', () => {
     expect(rule('.rich-editor.readonly')).toContain('overflow: visible');
   });
 
-  it('编辑态仍然固定高度（否则输入时窗口会跳）', () => {
-    expect(rule('.rich-content')).toContain('height: 440px');
+  it('编辑态仍然有确定高度（否则输入时窗口会跳）', () => {
+    const block = rule('.rich-content');
+    expect(block).toMatch(/height:\s*(clamp\(|\d+px)/);
   });
 
-  it('笔记页固定靠左，不居中', () => {
+  it('笔记页固定靠左并铺满宽度，不居中也不留大空白', () => {
     const block = rule('.notes-page');
     expect(block).toContain('margin-left: 0');
+    expect(block).toContain('max-width: none');
     expect(block).not.toContain('margin: 0 auto');
   });
 
@@ -57,7 +59,7 @@ describe('CSS 不变量', () => {
   it('笔记是三栏布局（笔记本 / 列表 / 正文）', () => {
     const block = rule('.notes-3col');
     expect(block).toContain('grid-template-columns');
-    expect(block).toContain('180px');
-    expect(block).toContain('330px');
+    expect(block).toContain('200px');
+    expect(block).toContain('360px');
   });
 });
