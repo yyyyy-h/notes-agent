@@ -1302,6 +1302,7 @@ button.ghost {
 .rich-editor.readonly {
   border: none;
   background: transparent;
+  overflow: visible;
 }
 
 .rich-toolbar {
@@ -1371,6 +1372,8 @@ button.ghost {
 }
 
 .rich-editor.readonly .rich-content {
+  /* 只读态不能保留编辑态的固定高度，否则长笔记会被裁掉 */
+  height: auto;
   min-height: 0;
   max-height: none;
   overflow: visible;
@@ -1412,6 +1415,8 @@ button.ghost {
 
 .rich-content img {
   max-width: 100%;
+  max-height: 70vh;
+  object-fit: contain;
   border-radius: 8px;
   border: 1px solid var(--border);
 }
