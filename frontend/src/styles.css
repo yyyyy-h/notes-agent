@@ -1438,7 +1438,9 @@ button.ghost {
 
 /* 其它页面居中是有意的（表单类），笔记页是"工作台"，应该贴左侧对齐，
    否则一开编辑器、内容一变化，整块就会左右跳。 */
-.notes-page {
+/* 注意：必须写成 .app.wide.notes-page 才能盖掉上面的 .app.wide{max-width:1100px}。
+   上次写成 .notes-page（特异性更低）→ 样式没生效，看起来"改了没变化"。 */
+.app.wide.notes-page {
   /* 笔记是工作台：铺满可用宽度，不要留一条大空白 */
   max-width: none;
   margin-left: 0;

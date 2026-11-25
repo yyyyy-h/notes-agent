@@ -46,7 +46,8 @@ describe('CSS 不变量', () => {
   });
 
   it('笔记页固定靠左并铺满宽度，不居中也不留大空白', () => {
-    const block = rule('.notes-page');
+    // 必须用能赢过 .app.wide 的复合选择器，否则改了也不生效（踩过一次）
+    const block = rule('.app.wide.notes-page');
     expect(block).toContain('margin-left: 0');
     expect(block).toContain('max-width: none');
     expect(block).not.toContain('margin: 0 auto');
