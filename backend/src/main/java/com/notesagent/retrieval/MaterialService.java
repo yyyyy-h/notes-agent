@@ -1,9 +1,13 @@
 package com.notesagent.retrieval;
 
+import com.notesagent.chat.ConversationRepository;
 import com.notesagent.embedding.NoteEmbeddingRepository;
 import com.notesagent.embedding.NoteSearchService;
 import com.notesagent.tenant.TenantContext;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -32,8 +36,39 @@ public class MaterialService {
 
     private final NoteSearchService search;
 
-    public MaterialService(NoteSearchService search) {
+    private final ConversationRepository conversations;
+
+    public MaterialService(NoteSearchService search, ConversationRepository conversations) {
         this.search = search;
+        this.conversations = conversations;
+    }
+
+    public List<Material> fromConversation(UUID conversationId) {
+        if (conversationId == null) {
+            return List.of();
+        }
+        return conversations.noteSource(TenantContext.require(), conversationId)
+                .map(note -> List.of(new Material(note.title(), note.excerpt(), 1, note.noteId())))
+                .orElseGet(List::of);
+    }
+
+    public List<Material> forQuery(String query, int limit, UUID conversationId) {
+        List<Material> selected = fromConversation(conversationId);
+        if (selected.isEmpty()) {
+            return forQuery(query, limit);
+        }
+        UUID sourceId = selected.getFirst().noteId();
+        return Stream.concat(selected.stream(), forQuery(query, limit).stream()
+                        .filter(material -> !sourceId.equals(material.noteId())))
+                .limit(limit)
+                .toList();
+    }
+
+    public List<Map<String, String>> references(List<Material> materials) {
+        return materials.stream()
+                .filter(material -> material.noteId() != null)
+                .map(material -> Map.of("noteId", material.noteId().toString(), "title", material.source()))
+                .toList();
     }
 
     /** 为一次讲解/答疑取材料。失败返回空列表。 */
@@ -42,7 +77,7 @@ public class MaterialService {
             List<NoteEmbeddingRepository.Hit> hits = search.search(query, limit);
             return hits.stream()
                     .filter(h -> h.similarity() >= MIN_SIMILARITY)
-                    .map(h -> new Material(h.title(), truncate(h.snippet()), h.similarity()))
+                    .map(h -> new Material(h.title(), truncate(h.snippet()), h.similarity(), h.noteId()))
                     .toList();
         } catch (Exception e) {
             log.warn("取参考材料失败（降级为空）: {}", e.getMessage());

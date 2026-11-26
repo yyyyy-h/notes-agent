@@ -157,13 +157,11 @@ export default function GraphView() {
   const sel = selected === null ? null : byName.get(selected) ?? null;
 
   return (
-    <main className="app wide">
-      <div className="row space-between" style={{ marginBottom: 14 }}>
-        <div>
-          <div className="eyebrow">知识库</div>
-          <h1>知识图谱（{nodes.length} 个节点 / {edges.length} 条关系）</h1>
-        </div>
-      </div>
+    <main className="app wide graph-page">
+      <header className="row space-between library-header">
+        <h1>知识图谱</h1>
+        <span className="muted">{nodes.length} 个节点 · {edges.length} 条关系</span>
+      </header>
 
       {error !== null && <p className="error" role="alert">{error}</p>}
       {nodes.length === 0 && (

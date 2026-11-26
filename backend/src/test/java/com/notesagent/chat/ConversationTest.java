@@ -45,6 +45,8 @@ class ConversationTest {
     private PasswordHasher hasher;
     @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private com.notesagent.tenant.TenantAwareJdbc tenantJdbc;
 
     private String login() throws Exception {
         String username = "cv_" + UUID.randomUUID().toString().substring(0, 8);
@@ -146,6 +148,80 @@ class ConversationTest {
         mvc.perform(get("/api/conversations/" + aliceConv + "/messages")
                         .header("Authorization", "Bearer " + alice))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void createsConversationFromOwnedNoteAndPersistsExcerpt() throws Exception {
+        String alice = login();
+        String bob = login();
+        MvcResult note = mvc.perform(post("/api/notes")
+                        .header("Authorization", "Bearer " + alice)
+                        .contentType(APPLICATION_JSON)
+                        .content("""
+                                {"title":"并发笔记","body":"导言。线程是进程中的执行单元。"}
+                                """))
+                .andExpect(status().isOk()).andReturn();
+        String noteId = objectMapper.readTree(note.getResponse().getContentAsString()).get("id").asText();
+        String excerpt = "线程是进程中的执行单元。";
+        String source = objectMapper.writeValueAsString(java.util.Map.of("noteId", noteId, "excerpt", excerpt));
+        mvc.perform(post("/api/conversations").header("Authorization", "Bearer " + bob)
+                        .contentType(APPLICATION_JSON).content(source))
+                .andExpect(status().isNotFound());
+
+        MvcResult created = mvc.perform(post("/api/conversations").header("Authorization", "Bearer " + alice)
+                        .contentType(APPLICATION_JSON).content(source))
+                .andExpect(status().isOk()).andReturn();
+        String id = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asText();
+        mvc.perform(get("/api/conversations/" + id).header("Authorization", "Bearer " + alice))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.noteSource.noteId").value(noteId))
+                .andExpect(jsonPath("$.noteSource.excerpt").value(excerpt));
+        mvc.perform(get("/api/conversations/" + id + "/messages").header("Authorization", "Bearer " + alice))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].content").value(excerpt));
+    }
+
+    @Test
+    void loadsNewestMessagesInChronologicalOrder() throws Exception {
+        String token = login();
+        String id = createConversation(token);
+        UUID conversationId = UUID.fromString(id);
+        MvcResult me = mvc.perform(get("/api/me").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn();
+        UUID ownerId = UUID.fromString(
+                objectMapper.readTree(me.getResponse().getContentAsString()).get("id").asText());
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update("""
+                insert into app.conversation_messages (id, conversation_id, owner_id, role, content, created_at)
+                select gen_random_uuid(), ?, ?, 'you', n::text, now() + n * interval '1 second'
+                from generate_series(1, 501) n
+                """, conversationId, ownerId));
+        mvc.perform(get("/api/conversations/" + id + "/messages").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(500))
+                .andExpect(jsonPath("$.items[0].content").value("2"))
+                .andExpect(jsonPath("$.items[499].content").value("501"));
+    }
+
+    @Test
+    void persistsPlanCancellation() throws Exception {
+        String token = login();
+        String id = createConversation(token);
+        MvcResult created = mvc.perform(post("/api/conversations/" + id + "/messages")
+                        .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                        .content("""
+                                {"role":"plan","content":"路径","meta":{"goal":"线程","state":"pending"}}
+                                """))
+                .andExpect(status().isOk()).andReturn();
+        String messageId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asText();
+        mvc.perform(patch("/api/conversations/" + id + "/messages/" + messageId + "/plan-state")
+                        .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON).content("{}"))
+                .andExpect(status().isNoContent());
+        MvcResult history = mvc.perform(get("/api/conversations/" + id + "/messages")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode message = objectMapper.readTree(history.getResponse().getContentAsString()).get("items").get(0);
+        assertThat(objectMapper.readTree(message.get("meta").asText()).get("state").asText())
+                .isEqualTo("cancelled");
     }
 
     @Test

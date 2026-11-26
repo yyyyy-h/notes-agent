@@ -2,6 +2,7 @@ package com.notesagent.study;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -157,7 +158,11 @@ class StateMachineTest {
         assertThat(judged.get("status").asText()).isEqualTo("judging");
         assertThat(judged.get("userActionRequired").asText()).isEqualTo("confirm_mastery");
 
-        confirm(token, a, judged.get("recitationId").asText());
+        String recitationId = judged.get("recitationId").asText();
+        mvc.perform(get("/api/sessions/" + sessionId).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pendingRecitationId").value(recitationId));
+        confirm(token, a, recitationId);
 
         // 现在才允许推进
         mvc.perform(post("/api/sessions/" + sessionId + "/next")

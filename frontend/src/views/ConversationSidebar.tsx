@@ -4,6 +4,7 @@ import type { Conversation } from '../api/client';
 export default function ConversationSidebar({
   conversations,
   currentId,
+  mobileOpen,
   onSelect,
   onNew,
   onDelete,
@@ -11,13 +12,16 @@ export default function ConversationSidebar({
 }: {
   conversations: Conversation[];
   currentId: string | null;
+  mobileOpen: boolean;
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete: (id: string) => void;
   busy: boolean;
 }) {
   return (
-    <aside className="sidebar">
+    <aside id="conversation-sidebar" className={`sidebar${mobileOpen ? ' sidebar-open' : ''}`}
+           aria-label="学习对话">
+      <h2>学习对话</h2>
       <button className="new-chat" disabled={busy} onClick={onNew}>
         + 新对话
       </button>
@@ -25,9 +29,9 @@ export default function ConversationSidebar({
       <ul className="conv-list">
         {conversations.map((c) => (
           <li key={c.id} className={c.id === currentId ? 'active' : undefined}>
-            <button className="conv-item" onClick={() => onSelect(c.id)} title={c.title}>
+            <button className="conv-item" aria-current={c.id === currentId ? 'true' : undefined}
+                    onClick={() => onSelect(c.id)} title={c.title}>
               <span className="conv-title">{c.title}</span>
-              <span className="conv-count">{c.messageCount}</span>
             </button>
             <button
               className="conv-delete"

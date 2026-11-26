@@ -12,7 +12,7 @@ import {
   resolveTerm,
   mergeTerm,
   listMessages,
-  patchStudyState,
+  updatePlanState,
   confirmMastery,
   enqueueTerm,
   getSession,
@@ -24,6 +24,8 @@ import {
   selfConfirm,
   startSession,
   teachStream,
+  type NoteReference,
+  type NoteSource,
   type Plan,
   type Session,
   type SimilarTerm,
@@ -34,7 +36,7 @@ import Markdown from '../components/Markdown';
 import PlanGraph from '../components/PlanGraph';
 
 type Msg =
-  | { id: number; kind: 'agent'; text: string; meta?: string; streaming?: boolean }
+  | { id: number; kind: 'agent'; text: string; meta?: string; streaming?: boolean; references?: NoteReference[] }
   | { id: number; kind: 'user'; text: string }
   | { id: number; kind: 'system'; text: string; tone?: 'ok' | 'warn' }
   | {
@@ -64,9 +66,8 @@ type Msg =
       goal: string;
       plan: Plan;
       state: 'pending' | 'done' | 'cancelled';
+      messageId?: string;
     };
-
-const RECITATION_KEY = 'notes-agent.lastRecitation';
 
 type Intent = 'new_goal' | 'deep' | 'question' | 'restatement';
 
@@ -97,6 +98,17 @@ function stripPrefix(text: string): string {
   return text.replace(/^(问|复述)[：:]\s*/, '').trim();
 }
 
+const STUDY_STAGE: Record<string, string> = {
+  unknown: '未开始',
+  queued: '待讲解',
+  explained: '待复述',
+  judging: '待确认',
+  confirmed: '已掌握',
+  declared_known: '已了解',
+  blocked: '待重试',
+  parked: '已搁置',
+};
+
 const EDGE_LABEL: Record<string, string> = {
   prerequisite: '前提',
   part_of: '属于',
@@ -112,17 +124,20 @@ const EDGE_LABEL: Record<string, string> = {
 export default function ChatView({
   conversationId,
   onConversationTouched,
+  onOpenNote,
 }: {
   conversationId: string | null;
   onConversationTouched: () => void;
+  onOpenNote: (id: string) => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
   const [session, setSession] = useState<Session | null>(null);
   const [term, setTerm] = useState<Term | null>(null);
-  const [recitationId, setRecitationId] = useState<string | null>(
-    sessionStorage.getItem(RECITATION_KEY),
-  );
+  const [recitationId, setRecitationId] = useState<string | null>(null);
+  const [noteSource, setNoteSource] = useState<NoteSource | null>(null);
+  const [restoring, setRestoring] = useState(conversationId !== null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [finished, setFinished] = useState(false);
   const lastTermRef = useRef<string | null>(null);
@@ -142,7 +157,7 @@ export default function ChatView({
       if (conversationId === null) {
         return;
       }
-      void appendMessage(conversationId, role, content, meta)
+      return appendMessage(conversationId, role, content, meta)
         .then(() => onConversationTouched())
         .catch(() => undefined);
     },
@@ -155,9 +170,16 @@ export default function ChatView({
       setMsgs([]);
       return;
     }
+    let active = true;
     void (async () => {
       try {
-        const result = await listMessages(conversationId);
+        const [result, detail] = await Promise.all([
+          listMessages(conversationId),
+          getConversation(conversationId).catch(() => null),
+        ]);
+        if (!active) return;
+        const source = detail?.noteSource ?? null;
+        setNoteSource(source);
         let n = 0;
         const restored: Msg[] = [];
         for (const row of result.items) {
@@ -169,13 +191,16 @@ export default function ChatView({
             meta = null;
           }
           if (row.role === 'you') {
-            restored.push({ id: n, kind: 'user', text: row.content });
+            if (source === null || meta?.sourceNoteId !== source.noteId) {
+              restored.push({ id: n, kind: 'user', text: row.content });
+            }
           } else if (row.role === 'agent') {
             restored.push({
               id: n,
               kind: 'agent',
               text: row.content,
               meta: typeof meta?.meta === 'string' ? meta.meta : undefined,
+              references: Array.isArray(meta?.references) ? meta.references as NoteReference[] : undefined,
             });
           } else if (row.role === 'system') {
             restored.push({
@@ -190,32 +215,28 @@ export default function ChatView({
               kind: 'plan',
               goal: String(meta.goal ?? ''),
               plan: meta.plan as Plan,
-              state: 'done',
+              state: meta.state === 'cancelled' ? 'cancelled'
+                : meta.state === 'pending' && meta.restorable === true ? 'pending' : 'done',
+              messageId: row.id,
             });
           }
         }
         seq.current = n;
         setMsgs(restored);
 
-        // 恢复该对话的学习进度：切走再切回来，按钮与状态都在。
-        // 失败不影响已恢复的消息（只有恢复进度失败，不该清空聊天）。
-        try {
-          const detail = await getConversation(conversationId);
-          if (detail.currentSessionId !== null) {
-            await refresh(detail.currentSessionId);
-            setFinished(false);
-          }
-          if (detail.lastRecitationId !== null) {
-            setRecitationId(detail.lastRecitationId);
-            sessionStorage.setItem(RECITATION_KEY, detail.lastRecitationId);
-          }
-        } catch {
-          // 进度恢复失败：保持消息，按钮可能不显示，重新说一句即可
+        if (detail?.currentSessionId) {
+          const savedSession = await refresh(detail.currentSessionId);
+          if (active) setFinished(savedSession.status === 'completed');
+        } else if (source !== null && !restored.some((message) => message.kind === 'plan')) {
+          setInput('我想学这段笔记里的核心概念');
         }
-      } catch {
-        setMsgs([]);
+      } catch (cause) {
+        if (active) setRestoreError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        if (active) setRestoring(false);
       }
     })();
+    return () => { active = false; };
   }, [conversationId]);
 
   const say = useCallback(
@@ -228,12 +249,16 @@ export default function ChatView({
   );
 
   const sayPlan = useCallback(
-    (goal: string, plan: Plan) => {
+    async (goal: string, plan: Plan) => {
+      const saved = conversationId === null ? undefined
+        : await appendMessage(conversationId, 'plan', `路径：${goal}`, {
+            goal, plan, state: 'pending', restorable: true,
+          });
       const id = nextId();
-      setMsgs((prev) => [...prev, { id, kind: 'plan', goal, plan, state: 'pending' }]);
-      persist('plan', `路径：${goal}`, { goal, plan, state: 'pending' });
+      setMsgs((prev) => [...prev, { id, kind: 'plan', goal, plan, state: 'pending', messageId: saved?.id }]);
+      if (saved !== undefined) onConversationTouched();
     },
-    [nextId, persist],
+    [conversationId, nextId, onConversationTouched],
   );
 
   const patch = useCallback((id: number, update: (m: Msg) => Msg) => {
@@ -241,12 +266,13 @@ export default function ChatView({
   }, []);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+    bottomRef.current?.scrollIntoView({ block: 'end' });
   }, [msgs]);
 
   const refresh = useCallback(async (sessionId: string) => {
     const s = await getSession(sessionId);
     setSession(s);
+    setRecitationId(s.pendingRecitationId ?? null);
     if (s.currentTermId !== undefined) {
       lastTermRef.current = s.currentTermId;
     }
@@ -266,6 +292,7 @@ export default function ChatView({
     let draftId: number | null = null;
     let acc = '';
     let settled = false;
+    let savedExplanation: Promise<void> | undefined;
 
     const ensureDraft = (): number => {
       if (draftId === null) {
@@ -300,26 +327,22 @@ export default function ChatView({
           result.newTerms.length > 0
             ? `本段引入新术语：${result.newTerms.join('、')}（已入队）`
             : undefined;
+        const references = result.materialReferences;
+        const completed: Msg = {
+          id: draftId ?? nextId(), kind: 'agent', text: result.explanation, meta, references,
+        };
         if (draftId === null) {
-          // 没有流式增量（模型没按约定先给 explanation）：直接出终版
-          const id = nextId();
-          setMsgs((prev) => [...prev, { id, kind: 'agent', text: result.explanation, meta } as Msg]);
-          persist('agent', result.explanation, meta === undefined ? undefined : { meta });
-          return;
+          setMsgs((prev) => [...prev, completed]);
+        } else {
+          patch(draftId, () => completed);
         }
-        const id = draftId;
-        patch(id, (m) =>
-          m.kind === 'agent'
-            ? { ...m, text: result.explanation, streaming: false, meta }
-            : m,
-        );
-        persist('agent', result.explanation, meta === undefined ? undefined : { meta });
+        savedExplanation = persist('agent', result.explanation, { meta, references });
         void suggestMerges(result.newTerms, result.newTermIds ?? [], termId);
         void draftNote(termId);
         if (retried) {
           say('system', '（已按规则重写后通过）');
         }
-        if ((result.materials ?? []).length > 0) {
+        if (result.materialReferences === undefined && (result.materials ?? []).length > 0) {
           say('system', `参考了你的笔记：${(result.materials as string[]).join('、')}`, 'ok');
         }
       },
@@ -335,7 +358,8 @@ export default function ChatView({
         }
         say('system', `Agent 讲解被内核拦下了（${code}）：${message}`, 'warn');
       },
-    });
+    }, noteSource === null ? undefined : conversationId ?? undefined);
+    await savedExplanation;
 
     if (!settled) {
       if (draftId !== null) {
@@ -446,7 +470,7 @@ export default function ChatView({
       await doTeach(currentTermId);
       await refresh(sessionId);
     } else if (s === 'explained') {
-      say('system', '这个节点上次已经讲过（历史未保留），直接复述即可。', 'warn');
+      say('system', '这个节点已经讲解过，可以直接复述。', 'warn');
     } else if (s === 'judging') {
       say('system', '上次复述已通过判定，回一句「会了」即可确认。', 'warn');
     } else if (s === 'confirmed') {
@@ -463,24 +487,24 @@ export default function ChatView({
       say('system', '告诉我你想学什么，比如「我想学线程」。');
       return;
     }
-    const result = await proposeGoal(goal);
-    sayPlan(goal, result.plan);
+    const result = await proposeGoal(goal, noteSource === null ? undefined : conversationId ?? undefined);
+    await sayPlan(goal, result.plan);
   }
 
-  async function acceptPlan(id: number, goal: string, plan: Plan) {
+  async function acceptPlan(id: number, goal: string, plan: Plan, messageId?: string) {
     setBusy(true);
     try {
       const applied = await applyGoal(goal, plan);
+      const started = await startSession(applied.goalTermId);
+      if (conversationId !== null && messageId !== undefined) {
+        await updatePlanState(conversationId, messageId, started.sessionId);
+      }
       patch(id, (m) => (m.kind === 'plan' ? { ...m, state: 'done' } : m));
       say(
         'system',
         `已加入图谱（新建 ${applied.createdNodes} 个节点、${applied.createdEdges} 条关系），按顺序开始。`,
         'ok',
       );
-      const started = await startSession(applied.goalTermId);
-      if (conversationId !== null) {
-        await patchStudyState(conversationId, { sessionId: started.sessionId });
-      }
       setFinished(false);
       await enterCurrent(started.sessionId);
     } catch (cause) {
@@ -490,10 +514,20 @@ export default function ChatView({
     }
   }
 
-  function cancelPlan(id: number) {
-    patch(id, (m) => (m.kind === 'plan' ? { ...m, state: 'cancelled' } : m));
-    say('system', '好，那就先不排路径。随时说「我想学…」。');
-    setFinished(true);
+  async function cancelPlan(id: number, messageId?: string) {
+    setBusy(true);
+    try {
+      if (conversationId !== null && messageId !== undefined) {
+        await updatePlanState(conversationId, messageId);
+      }
+      patch(id, (m) => (m.kind === 'plan' ? { ...m, state: 'cancelled' } : m));
+      say('system', '好，那就先不排路径。随时说「我想学…」。');
+      setFinished(true);
+    } catch (cause) {
+      say('system', cause instanceof Error ? cause.message : String(cause), 'warn');
+    } finally {
+      setBusy(false);
+    }
   }
 
   /** 掌握之后自动进入下一个节点（不用再手动输入"下一个"）。 */
@@ -530,20 +564,20 @@ export default function ChatView({
     const result = await ask(termId, stripPrefix(text), mode);
     const id = nextId();
     setMsgs((prev) => [...prev, {
-      id, kind: 'agent', text: result.answer,
+      id, kind: 'agent', text: result.answer, references: result.materialReferences,
       meta: result.newTerms.length > 0
         ? `答疑引入新术语：${result.newTerms.join('、')}（已入队）`
         : (mode === 'deep' ? '展开 · 不影响学习进度' : '答疑 · 不影响学习进度'),
     } as Msg]);
-    persist('agent', result.answer, { meta: '答疑' });
-    if ((result.materials ?? []).length > 0) {
+    persist('agent', result.answer, { meta: '答疑', references: result.materialReferences });
+    if (result.materialReferences === undefined && (result.materials ?? []).length > 0) {
       say('system', `参考了你的笔记：${(result.materials as string[]).join('、')}`, 'ok');
     }
   }
 
   async function send() {
     const text = input.trim();
-    if (text === '' || busy) {
+    if (text === '' || busy || restoring) {
       return;
     }
     setInput('');
@@ -577,14 +611,7 @@ export default function ChatView({
         }
       } else if (status === 'explained') {
         const currentId = session.currentTermId as string;
-        const result = await restate(currentId, stripPrefix(text), `${currentId}-${Date.now()}`);
-        if (result.recitationId !== undefined) {
-          setRecitationId(result.recitationId);
-          sessionStorage.setItem(RECITATION_KEY, result.recitationId);
-          if (conversationId !== null) {
-            void patchStudyState(conversationId, { recitationId: result.recitationId });
-          }
-        }
+        const result = await restate(currentId, stripPrefix(text), `${currentId}-${Date.now()}`, session.sessionId);
         if (result.status === 'judging') {
           say('system', '判定通过。觉得讲清楚了，就回一句「会了」确认掌握。', 'ok');
         } else if (result.status === 'blocked') {
@@ -600,11 +627,10 @@ export default function ChatView({
         await refresh(session.sessionId);
       } else if (status === 'judging') {
         if (recitationId === null) {
-          say('system', '找不到这次复述的记录（刷新导致），请重新开一次这个术语的学习。', 'warn');
+          say('system', '暂时找不到通过判定的复述记录，请重新打开此对话。', 'warn');
         } else {
           await confirmMastery(session.currentTermId as string, recitationId);
           setRecitationId(null);
-          sessionStorage.removeItem(RECITATION_KEY);
           say('system', '已确认掌握（有复述与判定证据）。', 'ok');
           await refresh(session.sessionId);
           await advance(session.sessionId);
@@ -636,7 +662,7 @@ export default function ChatView({
     finished || session === null
       ? '说一个想学的知识点，例如「我想学线程」'
       : status === 'explained'
-        ? '复述一遍，或直接提问（例如「为什么…？」，前缀「问：」可强制提问）'
+        ? '复述一遍，或用「问：」提问'
         : status === 'judging'
           ? '输入「会了」确认掌握'
           : status === 'confirmed'
@@ -649,24 +675,35 @@ export default function ChatView({
     <div className="chat-page">
       <header className="chat-header">
         <div>
-          <div className="eyebrow">概念学习</div>
-          <div className="chat-title">
-            {term !== null
-              ? term.names.find((n) => n.kind === 'canonical')?.display
-              : '开始一个知识点'}
-            {term !== null && <span className={`badge status-${status}`}>{status}</span>}
-          </div>
+          <h1 className="chat-title">
+            {term?.names.find((name) => name.kind === 'canonical')?.display ?? '概念学习'}
+          </h1>
         </div>
-
+        {session?.status === 'completed' || (finished && status === 'confirmed')
+          ? <span className="badge status-confirmed">学习完成</span>
+          : term !== null && STUDY_STAGE[status] && (
+            <span className={`badge status-${status}`}>{STUDY_STAGE[status]}</span>
+          )}
       </header>
 
       <div className="chat-scroll">
-        {msgs.length === 0 && (
+        {restoring && <p className="muted">正在恢复学习对话…</p>}
+        {restoreError !== null && <p className="error" role="alert">{restoreError}</p>}
+        {noteSource !== null && (
+          <div className="msg msg-source">
+            <div className="msg-body note-source">
+              <button className="chip" onClick={() => onOpenNote(noteSource.noteId)}>
+                原笔记 · {noteSource.title}
+              </button>
+              <blockquote>{noteSource.excerpt}</blockquote>
+            </div>
+          </div>
+        )}
+        {!restoring && msgs.length === 0 && noteSource === null && (
           <div className="chat-intro">
             <h2>你想学点什么？</h2>
             <p>
-              直接说一个概念。Agent 会先判断它需要哪些前置、排出学习顺序，等你点头后自动建好路径，
-              然后逐个讲解——你只负责复述和确认。
+              输入一个想学的概念。确认学习路径后，就可以开始讲解和复述。
             </p>
             <div className="chips">
               {['我想学线程', '我想学幂等', '我想学背压'].map((s) => (
@@ -770,11 +807,8 @@ export default function ChatView({
             return (
               <div key={m.id} className="msg msg-agent">
                 <div className="avatar">A</div>
-                <div className="msg-body plan-card">
-                  <div className="plan-head">
-                    为了学会「{m.plan.goal || m.goal}」，建议按这个顺序：
-                  </div>
-                  <PlanGraph plan={m.plan} />
+                <div className="msg-body plan-card learning-plan">
+                  <h2 className="plan-head">为了学会「{m.plan.goal || m.goal}」</h2>
                   <ol className="plan-order">
                     {m.plan.order.map((name, i) => {
                       const node = m.plan.nodes.find((n) => n.name === name);
@@ -787,26 +821,30 @@ export default function ChatView({
                       );
                     })}
                   </ol>
-                  {m.plan.edges.length > 0 && (
-                    <ul className="plan-edges">
-                      {m.plan.edges.map((e) => (
-                        <li key={`${e.from}-${e.to}-${e.type}`}>
-                          {e.from} —[{EDGE_LABEL[e.type] ?? e.type}]→ {e.to}
-                          {e.why ? <span className="plan-why">{e.why}</span> : null}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                  <details className="plan-details">
+                    <summary>查看路径图</summary>
+                    <PlanGraph plan={m.plan} />
+                    {m.plan.edges.length > 0 && (
+                      <ul className="plan-edges">
+                        {m.plan.edges.map((e) => (
+                          <li key={`${e.from}-${e.to}-${e.type}`}>
+                            {e.from} —[{EDGE_LABEL[e.type] ?? e.type}]→ {e.to}
+                            {e.why ? <span className="plan-why">{e.why}</span> : null}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </details>
                   {m.state === 'pending' && (
                     <div className="plan-actions">
                       <button
                         className="primary"
                         disabled={busy}
-                        onClick={() => void acceptPlan(m.id, m.goal, m.plan)}
+                        onClick={() => void acceptPlan(m.id, m.goal, m.plan, m.messageId)}
                       >
                         就这样，开始
                       </button>
-                      <button className="ghost" disabled={busy} onClick={() => cancelPlan(m.id)}>
+                      <button className="ghost" disabled={busy} onClick={() => void cancelPlan(m.id, m.messageId)}>
                         先等等
                       </button>
                     </div>
@@ -830,6 +868,16 @@ export default function ChatView({
                   <Markdown text={m.text} />
                 ) : (
                   m.text
+                )}
+                {m.kind === 'agent' && (m.references?.length ?? 0) > 0 && (
+                  <div className="msg-meta note-references">
+                    <span>参考笔记</span>
+                    {m.references?.map((ref) => (
+                      <button key={ref.noteId} className="chip" onClick={() => onOpenNote(ref.noteId)}>
+                        {ref.title}
+                      </button>
+                    ))}
+                  </div>
                 )}
                 {m.kind === 'agent' && m.streaming === true && <span className="caret" />}
                 {m.kind === 'agent' && m.meta !== undefined && (
@@ -858,7 +906,7 @@ export default function ChatView({
         )}
         {status === 'judging' && (
           <button
-            className="chip"
+            className="chip stage-action"
             disabled={busy || recitationId === null}
             onClick={() => setInput('会了')}
           >
@@ -890,17 +938,18 @@ export default function ChatView({
       <div className="chat-input">
         <textarea
           rows={2}
+          aria-label="学习消息"
           value={input}
           placeholder={placeholder}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void send();
             }
           }}
         />
-        <button className="primary" disabled={busy || input.trim() === ''} onClick={() => void send()}>
+        <button className="primary" disabled={restoring || busy || input.trim() === ''} onClick={() => void send()}>
           发送
         </button>
       </div>

@@ -70,10 +70,20 @@ public class RecitationRepository {
                 .stream().findFirst());
     }
 
-    public boolean recitationExists(UUID ownerId, UUID recitationId) {
+    public Optional<UUID> latestPassingRecitation(UUID ownerId, UUID termId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
+                        select r.id from app.recitations r
+                        join app.judgements j on j.recitation_id = r.id and j.owner_id = r.owner_id
+                        where r.owner_id = ? and r.term_id = ? and j.stage = 'llm' and j.verdict = 'pass'
+                        order by j.created_at desc, j.id desc limit 1
+                        """, (rs, i) -> rs.getObject("id", UUID.class), ownerId, termId)
+                .stream().findFirst());
+    }
+
+    public boolean recitationExists(UUID ownerId, UUID termId, UUID recitationId) {
         Long n = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
-                "select count(*) from app.recitations where id = ? and owner_id = ?",
-                Long.class, recitationId, ownerId));
+                "select count(*) from app.recitations where id = ? and owner_id = ? and term_id = ?",
+                Long.class, recitationId, ownerId, termId));
         return n != null && n > 0;
     }
 }

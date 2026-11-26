@@ -1,6 +1,8 @@
 package com.notesagent.chat;
 
 import com.notesagent.api.ApiException;
+import com.notesagent.notes.NoteService;
+import com.notesagent.study.SessionService;
 import com.notesagent.tenant.TenantContext;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,15 +20,32 @@ public class ConversationService {
 
     private final ConversationRepository repo;
 
-    public ConversationService(ConversationRepository repo) {
+    private final NoteService notes;
+    private final SessionService sessions;
+
+    public ConversationService(ConversationRepository repo, NoteService notes, SessionService sessions) {
         this.repo = repo;
+        this.notes = notes;
+        this.sessions = sessions;
     }
 
-    public Map<String, Object> create(String title) {
+    public Map<String, Object> create(String title, UUID noteId, String excerpt) {
         UUID ownerId = TenantContext.require();
         UUID id = UUID.randomUUID();
         String t = (title == null || title.isBlank()) ? "新对话" : title.trim();
-        repo.insert(ownerId, id, truncate(t));
+        if (noteId == null && excerpt == null) {
+            repo.insert(ownerId, id, truncate(t));
+        } else {
+            if (noteId == null || excerpt == null || excerpt.isBlank()) {
+                throw new ApiException(400, "INVALID_NOTE_SOURCE", "请选择笔记正文");
+            }
+            var note = notes.get(noteId);
+            if (!"active".equals(note.status())) {
+                throw new ApiException(404, "NOTE_NOT_FOUND", "笔记不存在");
+            }
+            t = "学习：" + note.title();
+            repo.insertFromNote(ownerId, id, truncate(t), noteId, excerpt.strip());
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", id.toString());
         body.put("title", truncate(t));
@@ -61,7 +80,18 @@ public class ConversationService {
         body.put("currentSessionId", state.sessionId() == null ? null : state.sessionId().toString());
         body.put("lastRecitationId",
                 state.recitationId() == null ? null : state.recitationId().toString());
+        body.put("noteSource", repo.noteSource(ownerId, conversationId).orElse(null));
         return body;
+    }
+
+    public void updatePlan(UUID conversationId, UUID messageId, String state, UUID sessionId) {
+        UUID ownerId = TenantContext.require();
+        if (sessionId != null) {
+            sessions.get(sessionId);
+        }
+        if (!repo.updatePlan(ownerId, conversationId, messageId, state, sessionId)) {
+            throw new ApiException(409, "PLAN_NOT_PENDING", "路径已处理或已不存在，请刷新对话");
+        }
     }
 
     /** 更新对话级学习状态（只覆盖传入的字段）。 */

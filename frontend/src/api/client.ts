@@ -74,6 +74,7 @@ export type Session = {
   status: string;
   currentTermId?: string;
   currentTermStatus?: string;
+  pendingRecitationId?: string;
 };
 
 export type ActionRequired = 'confirm_mastery' | 'revise';
@@ -160,6 +161,7 @@ export type TeachStreamHandlers = {
     newTermCount: number;
     /** 本次讲解参考了哪些笔记（RAG 命中） */
     materials?: string[];
+    materialReferences?: NoteReference[];
   }) => void;
   onError: (code: string, message: string) => void;
 };
@@ -170,9 +172,12 @@ export type TeachStreamHandlers = {
  * 服务端事件：delta（增量文本）/ done（校验通过，草稿转正）/ error（被内核拒绝，草稿作废）。
  * 不用 EventSource：它无法带 Authorization 头。
  */
-export async function teachStream(termId: string, handlers: TeachStreamHandlers): Promise<void> {
+export async function teachStream(
+  termId: string, handlers: TeachStreamHandlers, conversationId?: string,
+): Promise<void> {
   const token = getToken();
-  const response = await fetch(`/api/terms/${termId}/teach/stream`, {
+  const query = conversationId === undefined ? '' : `?conversationId=${encodeURIComponent(conversationId)}`;
+  const response = await fetch(`/api/terms/${termId}/teach/stream${query}`, {
     headers: token !== null ? { Authorization: `Bearer ${token}` } : {},
   });
 
@@ -233,6 +238,7 @@ function handleBlock(block: string, handlers: TeachStreamHandlers): void {
         newTermIds: (payload.newTermIds as string[] | undefined) ?? [],
         newTermCount: Number(payload.newTermCount ?? 0),
         materials: (payload.materials as string[] | undefined) ?? [],
+        materialReferences: payload.materialReferences as NoteReference[] | undefined,
       });
     } else if (event === 'error') {
       handlers.onError(String(payload.code ?? 'AGENT_ERROR'), String(payload.message ?? '未知错误'));
@@ -242,10 +248,10 @@ function handleBlock(block: string, handlers: TeachStreamHandlers): void {
   }
 }
 
-export const restate = (termId: string, text: string, idempotencyKey: string) =>
+export const restate = (termId: string, text: string, idempotencyKey: string, sessionId?: string) =>
   api<StudyResult>(`/api/terms/${termId}/restatement`, {
     method: 'POST',
-    body: JSON.stringify({ text, idempotencyKey }),
+    body: JSON.stringify({ text, idempotencyKey, sessionId }),
   });
 
 export const confirmMastery = (termId: string, recitationId: string) =>
@@ -308,6 +314,7 @@ export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = '
     mode: string;
     warnings?: string[];
     materials?: string[];
+    materialReferences?: NoteReference[];
   }>(
     `/api/terms/${termId}/ask`,
     { method: 'POST', body: JSON.stringify({ question, style: mode }) },
@@ -333,10 +340,10 @@ export type Plan = {
 };
 
 /** 让 Agent 规划一条学习路径（不落库）。 */
-export const proposeGoal = (goal: string) =>
+export const proposeGoal = (goal: string, conversationId?: string) =>
   api<{ goal: string; plan: Plan }>('/api/goals/propose', {
     method: 'POST',
-    body: JSON.stringify({ goal }),
+    body: JSON.stringify({ goal, conversationId }),
   });
 
 /** 你点头后落库：建节点、建计划边、自动入队。 */
@@ -354,6 +361,9 @@ export const applyGoal = (goal: string, plan: Plan) =>
 
 
 // ---------- 多会话 ----------
+
+export type NoteReference = { noteId: string; title: string };
+export type NoteSource = NoteReference & { excerpt: string };
 
 export type Conversation = {
   id: string;
@@ -373,10 +383,10 @@ export type StoredMessage = {
 export const listConversations = () =>
   api<{ items: Conversation[]; total: number }>('/api/conversations');
 
-export const createConversation = (title?: string) =>
+export const createConversation = (title?: string, source?: { noteId: string; excerpt: string }) =>
   api<{ id: string; title: string }>('/api/conversations', {
     method: 'POST',
-    body: JSON.stringify(title === undefined ? {} : { title }),
+    body: JSON.stringify({ title, ...source }),
   });
 
 export const listMessages = (conversationId: string) =>
@@ -403,6 +413,7 @@ export type ConversationDetail = {
   title: string;
   currentSessionId: string | null;
   lastRecitationId: string | null;
+  noteSource?: NoteSource | null;
 };
 
 export const getConversation = (id: string) =>
@@ -415,6 +426,12 @@ export const patchStudyState = (
   api<ConversationDetail>(`/api/conversations/${id}/study-state`, {
     method: 'PATCH',
     body: JSON.stringify(state),
+  });
+
+export const updatePlanState = (conversationId: string, messageId: string, sessionId?: string) =>
+  api<void>(`/api/conversations/${conversationId}/messages/${messageId}/plan-state`, {
+    method: 'PATCH',
+    body: JSON.stringify({ sessionId }),
   });
 
 export const appendMessage = (
@@ -484,12 +501,18 @@ export type NoteItem = {
 
 export type Notebook = { id: string; name: string; noteCount: number };
 
-/** 笔记列表：可按笔记本过滤（unfiled 只看未分类）。 */
+export type NoteSearchHit = Pick<NoteItem, 'id' | 'title' | 'source' | 'updatedAt'> & {
+  snippet: string;
+  score: number;
+};
+
 /** 语义检索自己的笔记 */
 export const searchNotes = (q: string, limit = 5) =>
-  api<{ items: { id: string; title: string; snippet: string; score: number }[]; total: number }>(
+  api<{ items: NoteSearchHit[]; total: number }>(
     `/api/notes/search?q=${encodeURIComponent(q)}&limit=${limit}`,
   );
+
+export const getNote = (id: string) => api<NoteItem>(`/api/notes/${id}`);
 
 export const listNotes = (filter?: { notebookId?: string; unfiled?: boolean }) => {
   const params = new URLSearchParams();

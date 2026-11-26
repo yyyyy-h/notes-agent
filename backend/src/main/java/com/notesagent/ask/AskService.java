@@ -97,7 +97,8 @@ public class AskService {
                 "mode", normalizedMode,
                 "newTerms", introduced,
                 "warnings", warnings,
-                "materials", materials.titles(refs));
+                "materials", materials.titles(refs),
+                "materialReferences", materials.references(refs));
     }
 
     /** 收集"用了但没声明"的已登记术语：**返回警告**，不打断回答。 */

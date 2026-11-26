@@ -44,15 +44,26 @@ public class HttpPlanClient implements PlanPort {
     @Override
     public Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms,
                         List<EdgeRef> existingEdges) {
+        return propose(ownerId, goal, existingTerms, existingEdges, List.of());
+    }
+
+    @Override
+    public Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms,
+                        List<EdgeRef> existingEdges, List<com.notesagent.retrieval.Material> materials) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("request_id", UUID.randomUUID().toString());
         body.put("role", "plan");
         body.put("locale", "zh-CN");
-        body.put("facts", Map.of(
-                "term", Map.of("name", goal),
-                "anchors", existingTerms.stream()
-                        .map(t -> Map.of("name", t.name(), "status", t.status()))
-                        .toList()));
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("term", Map.of("name", goal));
+        facts.put("anchors", existingTerms.stream()
+                .map(t -> Map.of("name", t.name(), "status", t.status())).toList());
+        if (!materials.isEmpty()) {
+            facts.put("materials", materials.stream()
+                    .map(m -> Map.of("source", m.source(), "text", m.text(), "score", m.score()))
+                    .toList());
+        }
+        body.put("facts", facts);
         body.put("constraints", Map.of("max_new_terms", 5));
 
         try {

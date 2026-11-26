@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { readTheme, saveTheme, type Theme } from '../theme';
 
 /**
  * 左侧一级导航栏（rail）。
@@ -58,6 +59,12 @@ const ITEMS: Item[] = [
   { view: 'terms', label: '术语库', icon: TERM },
 ];
 
+const THEMES: { value: Theme; label: string }[] = [
+  { value: 'paper', label: '纸感' },
+  { value: 'blue', label: '蓝色' },
+  { value: 'dark', label: '深色' },
+];
+
 export default function AppRail({
   view,
   onChange,
@@ -65,11 +72,45 @@ export default function AppRail({
   view: RailView;
   onChange: (view: RailView) => void;
 }) {
+  const [theme, setTheme] = useState(() => readTheme());
+  const [systemDark, setSystemDark] = useState(() =>
+    window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
+  );
+  const trigger = useRef<HTMLButtonElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
+  const currentTheme = theme ?? (systemDark ? 'dark' : 'paper');
+
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!media) return;
+    const update = () => setSystemDark(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  function selectTheme(value: Theme) {
+    saveTheme(value);
+    setTheme(value);
+    popover.current?.hidePopover();
+    trigger.current?.focus();
+  }
+
   return (
     <nav className="rail" aria-label="主导航">
-      <button className="rail-logo" title="笔记 + 学习 Agent" aria-hidden="true">
-        N
-      </button>
+      <button type="button" className="rail-logo" ref={trigger} aria-label="切换主题"
+              title="切换主题" popoverTarget="theme-picker">N</button>
+      <div id="theme-picker" ref={popover} className="theme-picker" popover="auto"
+           role="group" aria-labelledby="theme-picker-label">
+        <div id="theme-picker-label" className="theme-picker-label">主题</div>
+        {THEMES.map(({ value, label }) => (
+          <button type="button" className="theme-option" key={value}
+                  aria-pressed={currentTheme === value} onClick={() => selectTheme(value)}>
+            <span className={`theme-swatch theme-swatch-${value}`} aria-hidden="true" />
+            {label}
+            {currentTheme === value && <span className="theme-check" aria-hidden="true">✓</span>}
+          </button>
+        ))}
+      </div>
       {ITEMS.map((item) => (
         <button
           key={item.view}
@@ -80,6 +121,7 @@ export default function AppRail({
           onClick={() => onChange(item.view)}
         >
           {item.icon}
+          <span aria-hidden="true">{item.label}</span>
         </button>
       ))}
     </nav>

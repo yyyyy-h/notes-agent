@@ -9,7 +9,7 @@ const css = readFileSync(join(process.cwd(), 'src', 'styles.css'), 'utf8');
  * UI 不变量：把"犯过两次的同类错误"钉成断言。
  *
  * 这些不是样式偏好，而是**曾经真的坏过的地方**：
- * · 只读富文本漏改 height → 笔记被裁（第一次）
+ * · 富文本固定高度会裁切长笔记或产生内层滚动条
  * · [hidden] 被全局 input 样式覆盖 → 文件选择器外露（第二次）
  * · 笔记页居中导致开编辑器时左右跳（第三次）
  *
@@ -29,20 +29,19 @@ describe('CSS 不变量', () => {
     expect(block).toContain('!important');
   });
 
-  it('只读富文本要解除固定高度，否则长笔记被裁', () => {
-    const block = rule('.rich-editor.readonly .rich-content');
-    expect(block).toContain('height: auto');
+  it('阅读和编辑的正文随内容增长，长笔记由页面滚动', () => {
+    const block = rule('.rich-content');
+    expect(block).toMatch(/(?:^|\n)\s*height:\s*auto/);
     expect(block).toContain('max-height: none');
     expect(block).toContain('overflow: visible');
+    expect(block).toContain('min-height: max(clamp(');
+    expect(rule('.rich-editor.readonly .rich-content')).toContain('min-height: var(--note-canvas-bottom, 0px)');
   });
 
-  it('只读富文本外层不能 overflow:hidden', () => {
-    expect(rule('.rich-editor.readonly')).toContain('overflow: visible');
-  });
-
-  it('编辑态仍然有确定高度（否则输入时窗口会跳）', () => {
-    const block = rule('.rich-content');
-    expect(block).toMatch(/height:\s*(clamp\(|\d+px)/);
+  it('右栏与编辑器外层直接使用页面背景', () => {
+    for (const selector of ['.note-content-pane', '.rich-editor']) {
+      expect(rule(selector)).not.toMatch(/background:|box-shadow:|border:|overflow:\s*hidden/);
+    }
   });
 
   it('笔记页固定靠左并铺满宽度，不居中也不留大空白', () => {
@@ -51,6 +50,11 @@ describe('CSS 不变量', () => {
     expect(block).toContain('margin-left: 0');
     expect(block).toContain('max-width: none');
     expect(block).not.toContain('margin: 0 auto');
+  });
+
+  it('滚动时画笔层保持在固定工具栏下方', () => {
+    expect(rule('.rich-toolbar')).toContain('position: sticky');
+    expect(rule('.note-canvas-body')).toContain('isolation: isolate');
   });
 
   it('富文本工具栏不被拉伸（align-items 不能是 stretch）', () => {

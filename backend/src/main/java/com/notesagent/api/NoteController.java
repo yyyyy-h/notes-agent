@@ -87,6 +87,8 @@ public class NoteController {
             m.put("title", h.title());
             m.put("snippet", h.snippet());
             m.put("score", h.similarity());
+            m.put("source", h.source());
+            m.put("updatedAt", h.updatedAt().toString());
             return m;
         }).toList();
         Map<String, Object> body = new LinkedHashMap<>();

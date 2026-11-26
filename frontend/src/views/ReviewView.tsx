@@ -45,12 +45,10 @@ export default function ReviewView() {
 
   return (
     <main className="app wide notes-page">
-      <div className="row space-between" style={{ marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">复盘</div>
-          <h1>最近 {data.days} 天</h1>
-        </div>
-      </div>
+      <header className="row space-between library-header">
+        <h1>学习复盘</h1>
+        <span className="muted">最近 {data.days} 天</span>
+      </header>
 
       <div className="card review-headline">{data.headline}</div>
 

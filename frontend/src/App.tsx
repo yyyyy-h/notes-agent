@@ -14,6 +14,8 @@ import GraphView from './views/GraphView';
 import NotesView from './views/NotesView';
 import ReviewView from './views/ReviewView';
 
+const ACTIVE_CONVERSATION_KEY = 'notes-agent.activeConversation';
+
 /**
  * 应用外壳：左侧对话列表 + 右侧聊天。术语库是它的管理视图。
  *
@@ -25,6 +27,8 @@ export default function App() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showConversations, setShowConversations] = useState(false);
+  const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
 
   const reload = useCallback(async (): Promise<Conversation[]> => {
     const result = await listConversations();
@@ -41,7 +45,8 @@ export default function App() {
       try {
         const items = await reload();
         if (items.length > 0) {
-          setCurrentId(items[0].id);
+          const savedId = sessionStorage.getItem(ACTIVE_CONVERSATION_KEY);
+          setCurrentId(items.find((item) => item.id === savedId)?.id ?? items[0].id);
         } else {
           const created = await createConversation();
           setCurrentId(created.id);
@@ -54,12 +59,26 @@ export default function App() {
     })();
   }, [loggedIn, reload]);
 
+  useEffect(() => {
+    if (loggedIn && currentId !== null) {
+      sessionStorage.setItem(ACTIVE_CONVERSATION_KEY, currentId);
+    }
+  }, [loggedIn, currentId]);
+
+  async function studyExcerpt(noteId: string, excerpt: string) {
+    const created = await createConversation(undefined, { noteId, excerpt });
+    setCurrentId(created.id);
+    setView('chat');
+    void reload().catch(() => undefined);
+  }
+
   async function newConversation() {
     setBusy(true);
     try {
       const created = await createConversation();
       await reload();
       setCurrentId(created.id);
+      setShowConversations(false);
       setView('chat');
     } finally {
       setBusy(false);
@@ -93,15 +112,23 @@ export default function App() {
   return (
     <div className="shell">
       {/* 一级导航：知识库入口只在这里，不在对话侧栏、也不在页面右上角 */}
-      <AppRail view={view} onChange={setView} />
+      <AppRail view={view} onChange={(next) => {
+        setShowConversations(false);
+        if (next !== 'notes') {
+          setOpeningNoteId(null);
+        }
+        setView(next);
+      }} />
 
       {/* 侧栏是"上下文相关"的：聊天时是对话列表，其它视图不占位 */}
       {view === 'chat' && (
         <ConversationSidebar
           conversations={conversations}
           currentId={currentId}
+          mobileOpen={showConversations}
           onSelect={(id) => {
             setCurrentId(id);
+            setShowConversations(false);
             setView('chat');
           }}
           onNew={() => void newConversation()}
@@ -112,10 +139,19 @@ export default function App() {
 
       <div className={`main-pane ${view === 'chat' ? '' : 'main-pane-scroll'}`}>
         <div className="topbar">
+          {view === 'chat' && (
+            <button className="ghost conversation-toggle" aria-expanded={showConversations}
+                    aria-controls="conversation-sidebar"
+                    onClick={() => setShowConversations((open) => !open)}>
+              {showConversations ? '关闭列表' : '对话列表'}
+            </button>
+          )}
           <button
             className="ghost"
             onClick={() => {
               setToken(null);
+              sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
+              setCurrentId(null);
               setLoggedIn(false);
             }}
           >
@@ -125,7 +161,7 @@ export default function App() {
         {view === 'terms' ? (
           <DashboardView />
         ) : view === 'notes' ? (
-          <NotesView />
+          <NotesView key={openingNoteId ?? 'notes'} initialNoteId={openingNoteId} onStudyExcerpt={studyExcerpt} />
         ) : view === 'graph' ? (
           <GraphView />
         ) : view === 'review' ? (
@@ -134,7 +170,11 @@ export default function App() {
           <ChatView
             key={currentId ?? 'none'}
             conversationId={currentId}
-            onConversationTouched={() => void reload()}
+            onConversationTouched={() => void reload().catch(() => undefined)}
+            onOpenNote={(id) => {
+              setOpeningNoteId(id);
+              setView('notes');
+            }}
           />
         )}
       </div>

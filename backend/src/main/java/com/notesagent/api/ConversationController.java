@@ -21,13 +21,16 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/conversations")
 public class ConversationController {
 
-    public record CreateRequest(@Size(max = 40) String title) {
+    public record CreateRequest(@Size(max = 40) String title, UUID noteId, @Size(max = 4000) String excerpt) {
     }
 
     public record AppendRequest(
             @NotBlank String role,
             @NotBlank @Size(max = 20000) String content,
             Map<String, Object> meta) {
+    }
+
+    public record PlanStateRequest(UUID sessionId) {
     }
 
     public record StudyStateRequest(String sessionId, String recitationId) {
@@ -49,8 +52,17 @@ public class ConversationController {
     }
 
     @PostMapping
-    public Map<String, Object> create(@RequestBody(required = false) CreateRequest request) {
-        return conversations.create(request == null ? null : request.title());
+    public Map<String, Object> create(@jakarta.validation.Valid @RequestBody(required = false) CreateRequest request) {
+        return request == null ? conversations.create(null, null, null)
+                : conversations.create(request.title(), request.noteId(), request.excerpt());
+    }
+
+    @PatchMapping("/{id}/messages/{messageId}/plan-state")
+    public ResponseEntity<Void> updatePlan(@PathVariable UUID id, @PathVariable UUID messageId,
+                                            @RequestBody PlanStateRequest request) {
+        UUID sessionId = request.sessionId();
+        conversations.updatePlan(id, messageId, sessionId == null ? "cancelled" : "done", sessionId);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{id}")

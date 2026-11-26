@@ -24,8 +24,8 @@ export default function LoginView({ onLoggedIn }: { onLoggedIn: () => void }) {
   }
 
   return (
-    <main className="app narrow">
-      <h1>笔记 + 学习 Agent</h1>
+    <main className="app narrow login-page">
+      <h1>A-note</h1>
       <p className="hint">注册已关闭。账号需由管理入口创建。</p>
       <form className="card" onSubmit={submit}>
         <label>
@@ -52,7 +52,7 @@ export default function LoginView({ onLoggedIn }: { onLoggedIn: () => void }) {
             {error}
           </p>
         )}
-        <button type="submit" disabled={busy}>
+        <button className="primary" type="submit" disabled={busy}>
           {busy ? '登录中…' : '登录'}
         </button>
       </form>

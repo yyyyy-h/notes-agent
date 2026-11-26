@@ -209,6 +209,203 @@ describe('App（聊天式）', () => {
     expect(await screen.findByText('求导是什么', { selector: '.msg-body' })).toBeInTheDocument();
   });
 
+  it('在侧栏新建笔记本，支持取消、就地报错和创建后切换', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/notebooks', { items: [], unfiledCount: 0 }],
+      ['GET', '/api/notes', { items: [] }],
+      ['POST', '/api/notebooks', { code: 'NOTEBOOK_NAME_TAKEN', message: '已有同名笔记本' }, 409],
+    ]);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '笔记' }));
+    fireEvent.click(screen.getByRole('button', { name: /新建笔记本/ }));
+    const name = screen.getByRole('textbox', { name: '笔记本名称' });
+    expect(name).toHaveFocus();
+    const create = screen.getByRole('button', { name: '创建' });
+    expect(create).toBeDisabled();
+
+    fireEvent.change(name, { target: { value: ' 阅读笔记 ' } });
+    fireEvent.click(create);
+    expect(await screen.findByRole('alert')).toHaveTextContent('已有同名笔记本');
+    expect(name).toHaveValue(' 阅读笔记 ');
+    expect(fetchMock.mock.calls.some(([path, init]) =>
+      path === '/api/notebooks' && init?.body === JSON.stringify({ name: '阅读笔记' }))).toBe(true);
+
+    fireEvent.keyDown(name, { key: 'Escape' });
+    await waitFor(() => expect(screen.getByRole('button', { name: /新建笔记本/ })).toHaveFocus());
+
+    const notebook = { id: 'b1', name: '学习记录', noteCount: 0 };
+    const createFetch = mockFetch([
+      ['GET', '/api/notebooks', { items: [notebook], unfiledCount: 0 }],
+      ['GET', '/api/notes', { items: [] }],
+      ['POST', '/api/notebooks', notebook],
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: /新建笔记本/ }));
+    fireEvent.change(screen.getByRole('textbox', { name: '笔记本名称' }), {
+      target: { value: notebook.name },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '创建' }));
+    expect((await screen.findByText(notebook.name)).closest('.notebook-item')).toHaveClass('active');
+    await waitFor(() => expect(createFetch.mock.calls.some(([path]) =>
+      String(path) === '/api/notes?notebookId=b1')).toBe(true));
+  });
+
+  it('在文本框粘贴同时出现在 files 和 items 的截图时只插入一次', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/notebooks', { items: [], unfiledCount: 0 }],
+      ['GET', '/api/notes', { items: [] }],
+      ['POST', '/api/notes/images', { id: 'i1', url: '/test-image.png' }],
+    ]);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '笔记' }));
+    fireEvent.click(screen.getByRole('button', { name: /写笔记/ }));
+    const editor = await screen.findByRole('textbox', { name: '笔记正文' });
+    fireEvent.click(screen.getByRole('button', { name: '文本框' }));
+    fireEvent.click(editor, { clientX: 50, clientY: 80 });
+    const textBox = await waitFor(() => {
+      const paragraph = editor.querySelector('.note-text-box-content p');
+      if (paragraph === null) throw new Error('文本框还未就绪');
+      return paragraph;
+    });
+
+    const screenshot = new File(['fixture'], 'clipboard.png', { type: 'image/png' });
+    const getAsFile = vi.fn(() => screenshot);
+    fireEvent.paste(textBox, {
+      clipboardData: {
+        getData: () => '',
+        files: [screenshot],
+        items: [{ kind: 'file', type: 'image/png', getAsFile }],
+      },
+    });
+
+    expect(await screen.findByRole('img', { name: '图片' })).toBeInTheDocument();
+    expect(getAsFile).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.filter(([path, init]) =>
+      path === '/api/notes/images' && init?.method === 'POST')).toHaveLength(1);
+  });
+
+  it('编辑已有笔记默认全屏，退出全屏保留同一个编辑器和未保存的内容', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const note = {
+      id: 'n1', title: '已有笔记', body: '<p>原正文</p>', bodyFormat: 'html',
+      source: 'user', notebookId: null, updatedAt: '2026-11-26T00:00:00Z',
+    };
+    mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/notebooks', { items: [], unfiledCount: 1 }],
+      ['GET', '/api/notes', { items: [note] }],
+    ]);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '笔记' }));
+    fireEvent.click(await screen.findByText(note.title));
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const title = screen.getByRole('textbox', { name: '标题' });
+    const editor = await screen.findByRole('textbox', { name: '笔记正文' });
+    expect(title.closest('main')).toHaveClass('notes-fullscreen');
+    fireEvent.change(title, { target: { value: '还未保存的标题' } });
+    expect(screen.getByRole('textbox', { name: '笔记正文' })).toBe(editor);
+    expect(screen.getByRole('navigation', { name: '主导航' })).toBeInTheDocument();
+
+    fireEvent.keyDown(title, { key: 'Escape' });
+    expect(title.closest('main')).not.toHaveClass('notes-fullscreen');
+    expect(title).toHaveValue('还未保存的标题');
+    expect(screen.getByRole('textbox', { name: '笔记正文' })).toBe(editor);
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }));
+    expect(title.closest('main')).toHaveClass('notes-fullscreen');
+  });
+
+  it('从笔记选区创建对话，刷新后继续确认并从讲解打开原笔记', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const excerpt = '线程是进程中的执行单元。';
+    const note = {
+      id: 'n1', title: '并发笔记', body: `<p>导言。</p><p>${excerpt}</p>`,
+      bodyFormat: 'html', status: 'active', source: 'manual', termId: null,
+      notebookId: null, updatedAt: '2026-11-25T00:00:00Z',
+    };
+    const conversations = {
+      items: [{ id: 'c0', title: '另一个对话', messageCount: 0 },
+        { id: 'c1', title: '学习：并发笔记', messageCount: 1 }], total: 2,
+    };
+    const noteSource = { noteId: 'n1', title: note.title, excerpt };
+    const session = { sessionId: 's1', targetTermId: 't1', status: 'active',
+      currentTermId: 't1', currentTermStatus: 'judging', pendingRecitationId: 'r1' };
+    const handlers: Handler[] = [
+      ['GET', '/api/conversations', conversations],
+      ['POST', '/api/conversations', { id: 'c1', title: '学习：并发笔记' }],
+      ['GET', '/api/conversations/c0/messages', { items: [] }],
+      ['GET', '/api/notebooks', { items: [], unfiledCount: 1 }],
+      ['GET', '/api/notes', { items: [note] }],
+      ['GET', '/api/conversations/c1/messages', { items: [] }],
+      ['GET', '/api/conversations/c1', { currentSessionId: null, noteSource }],
+    ];
+    const first = mockFetch(handlers);
+    const view = render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '笔记' }));
+    fireEvent.click(await screen.findByText(note.title));
+    const paragraph = await screen.findByText(excerpt);
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    fireEvent(document, new Event('selectionchange'));
+    const studySelection = screen.getByRole('button', { name: '学习选中内容' });
+    expect(studySelection).toBeEnabled();
+    fireEvent.click(studySelection);
+    expect(await screen.findByRole('button', { name: '原笔记 · 并发笔记' })).toBeInTheDocument();
+    expect(first.mock.calls.some(([, init]) =>
+      init?.body === JSON.stringify({ noteId: 'n1', excerpt }))).toBe(true);
+    view.unmount();
+
+    const second = mockFetch([
+      ...handlers.filter(([, path]) => !path.includes('/c1') && path !== '/api/notes'),
+      ['GET', '/api/notes', { items: [] }],
+      ['GET', '/api/conversations/c1', { currentSessionId: 's1', noteSource }],
+      ['GET', '/api/conversations/c1/messages', { items: [{
+        id: 'm1', role: 'agent', content: '线程与进程共享一部分资源。',
+        meta: JSON.stringify({ references: [{ noteId: 'n1', title: note.title }] }),
+      }] }],
+      ['GET', '/api/sessions/s1', session],
+      ['GET', '/api/terms/t1', { id: 't1', names: [{ display: '线程', kind: 'canonical' }] }],
+      ['POST', '/api/terms/t1/confirm', { status: 'confirmed' }],
+      ['POST', '/api/sessions/s1/next', { completed: true }],
+      ['GET', '/api/notes/n1', note],
+    ]);
+    render(<App />);
+    const confirm = await screen.findByRole('button', { name: /判定已通过/ });
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByText(/已确认掌握/)).toBeInTheDocument();
+    expect(second.mock.calls.some(([, init]) =>
+      init?.body === JSON.stringify({ recitationId: 'r1' }))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: note.title }));
+    expect(await screen.findByText(excerpt)).toBeInTheDocument();
+  });
+
+  it('刷新后可取消尚未处理的路径卡', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '并发', messageCount: 1 }] }],
+      ['GET', '/api/conversations/c1', { currentSessionId: null }],
+      ['GET', '/api/conversations/c1/messages', { items: [{
+        id: 'm1', role: 'plan', content: '路径：线程',
+        meta: JSON.stringify({ goal: '线程', state: 'pending', restorable: true, plan: {
+          goal: '线程', nodes: [{ name: '线程', status: 'unknown' }], edges: [], order: ['线程'],
+        } }),
+      }] }],
+      ['PATCH', '/api/conversations/c1/messages/m1/plan-state', null],
+    ]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '先等等' }));
+    expect(await screen.findByText('未采用。')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url, init]) =>
+      String(url).endsWith('/m1/plan-state') && init?.method === 'PATCH')).toBe(true);
+  });
+
   it('学习途中可以追问：答疑不改变进度', async () => {
     sessionStorage.setItem('notes-agent.token', 't-1');
     const session = {

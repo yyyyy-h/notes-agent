@@ -94,8 +94,9 @@ public class StudyController {
             value = "/{id}/teach/stream",
             produces = org.springframework.http.MediaType.TEXT_EVENT_STREAM_VALUE)
     public org.springframework.web.servlet.mvc.method.annotation.SseEmitter teachStream(
-            @PathVariable UUID id) {
-        return teachService.streamTeach(id);
+            @PathVariable UUID id,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) UUID conversationId) {
+        return teachService.streamTeach(id, conversationId);
     }
 
     /**

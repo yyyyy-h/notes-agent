@@ -110,7 +110,7 @@ public class TermStateMachine {
     public Map<String, Object> confirm(UUID termId, UUID recitationId) {
         UUID ownerId = TenantContext.require();
 
-        if (!recitations.recitationExists(ownerId, recitationId)) {
+        if (!recitations.recitationExists(ownerId, termId, recitationId)) {
             throw new ApiException(404, "RECITATION_NOT_FOUND", "复述记录不存在");
         }
         String llmVerdict = recitations.latestLlmVerdict(ownerId, recitationId)

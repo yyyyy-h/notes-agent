@@ -27,4 +27,9 @@ public interface PlanPort {
     }
 
     Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms, List<EdgeRef> existingEdges);
+
+    default Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms,
+                         List<EdgeRef> existingEdges, List<com.notesagent.retrieval.Material> materials) {
+        return propose(ownerId, goal, existingTerms, existingEdges);
+    }
 }

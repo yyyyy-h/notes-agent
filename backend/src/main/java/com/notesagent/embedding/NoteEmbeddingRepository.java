@@ -1,6 +1,7 @@
 package com.notesagent.embedding;
 
 import com.notesagent.tenant.TenantAwareJdbc;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Repository;
@@ -16,7 +17,8 @@ public class NoteEmbeddingRepository {
     }
 
     /** 一条命中的笔记。 */
-    public record Hit(UUID noteId, String title, String snippet, double similarity) {
+    public record Hit(UUID noteId, String title, String snippet, double similarity,
+                      String source, Instant updatedAt) {
     }
 
     public void upsert(UUID ownerId, UUID noteId, String model, float[] vector) {
@@ -52,7 +54,8 @@ public class NoteEmbeddingRepository {
     public List<Hit> search(UUID ownerId, float[] vector, int limit) {
         String literal = toLiteral(vector);
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                "select n.id, n.title, left(regexp_replace(n.body, '<[^>]*>', '', 'g'), 240) as snippet, "
+                "select n.id, n.title, n.source, n.updated_at, "
+                        + "left(regexp_replace(n.body, '<[^>]*>', '', 'g'), 240) as snippet, "
                         + "1 - (e.embedding <=> cast(? as vector)) as sim "
                         + "from app.note_embeddings e "
                         + "join app.notes n on n.id = e.note_id "
@@ -62,7 +65,9 @@ public class NoteEmbeddingRepository {
                         rs.getObject("id", UUID.class),
                         rs.getString("title"),
                         rs.getString("snippet"),
-                        rs.getDouble("sim")),
+                        rs.getDouble("sim"),
+                        rs.getString("source"),
+                        rs.getTimestamp("updated_at").toInstant()),
                 literal, ownerId, literal, limit));
     }
 

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   createNote,
   createNotebook,
   deleteNotebook,
+  getNote,
   listNotebooks,
   listNotes,
   moveNote,
@@ -12,9 +13,24 @@ import {
   uploadNoteImage,
   type Notebook,
   type NoteItem,
+  type NoteSearchHit,
 } from '../api/client';
 import RichEditor from '../components/RichEditor';
 import { toEditorHtml } from '../lib/markdownToHtml';
+
+const noteDateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' });
+const noteTimeFormat = new Intl.DateTimeFormat('zh-CN', { timeStyle: 'short', hourCycle: 'h23' });
+
+function NoteTimestamp({ value }: { value: string }) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return (
+    <time className="note-timestamp" dateTime={date.toISOString()}>
+      <span>{noteDateFormat.format(date)}</span>
+      <span>{noteTimeFormat.format(date)}</span>
+    </time>
+  );
+}
 
 /** 当前选中的"柜子"：全部 / 未分类 / 某个笔记本。 */
 type Filter = { kind: 'all' } | { kind: 'unfiled' } | { kind: 'notebook'; id: string };
@@ -35,18 +51,28 @@ function snippet(body: string, limit = 80): string {
  * 布局参照 NoteFlow：左边选柜子，中间是带摘要的列表，右边是正文。
  * 这样"找笔记"和"读笔记"在同一屏完成，不用来回展开折叠。
  */
-export default function NotesView() {
+export default function NotesView({ initialNoteId, onStudyExcerpt }: {
+  initialNoteId: string | null;
+  onStudyExcerpt: (noteId: string, excerpt: string) => Promise<void>;
+}) {
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
+  const [notebookName, setNotebookName] = useState<string | null>(null);
+  const [notebookError, setNotebookError] = useState<string | null>(null);
+  const [creatingNotebook, setCreatingNotebook] = useState(false);
+  const addNotebookButton = useRef<HTMLButtonElement>(null);
   const [unfiledCount, setUnfiledCount] = useState(0);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [filter, setFilter] = useState<Filter>({ kind: 'all' });
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState(initialNoteId);
+  const [openedNote, setOpenedNote] = useState<NoteItem | null>(null);
+  const [excerpt, setExcerpt] = useState<{ noteId: string; text: string } | null>(null);
+  const [startingStudy, setStartingStudy] = useState(false);
+  const readingPane = useRef<HTMLDivElement>(null);
+  const libraryHeader = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<
-    { id: string; title: string; snippet: string; score: number }[]
-  >([]);
+  const [results, setResults] = useState<NoteSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
 
   const [editing, setEditing] = useState<{
@@ -55,9 +81,24 @@ export default function NotesView() {
     body: string;
     bodyFormat: 'markdown' | 'html';
     notebookId: string | null;
+    timestamp: string;
   } | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const showContent = selectedId !== null || editing !== null;
+  const fullscreenEditing = editing !== null && fullscreen;
+
+  function closeEditor() {
+    setFullscreen(false);
+    setEditing(null);
+  }
+
+  useEffect(() => {
+    if (window.matchMedia?.('(max-width: 950px)').matches) {
+      libraryHeader.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [showContent]);
 
   async function reload() {
     try {
@@ -105,7 +146,57 @@ export default function NotesView() {
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  const selected = notes.find((n) => n.id === selectedId) ?? null;
+  const selected = notes.find((n) => n.id === selectedId)
+    ?? (openedNote !== null && openedNote.id === selectedId ? openedNote : null);
+
+  useEffect(() => {
+    if (selectedId === null || selected !== null) {
+      return;
+    }
+    let active = true;
+    void getNote(selectedId).then((note) => {
+      if (active) setOpenedNote(note);
+    }).catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => { active = false; };
+  }, [selectedId, selected]);
+
+  useEffect(() => {
+    function readSelection() {
+      const selection = window.getSelection();
+      const pane = readingPane.current;
+      if (pane === null || selection === null || selection.rangeCount === 0 || selectedId === null) {
+        setExcerpt(null);
+        return;
+      }
+      const range = selection.getRangeAt(0);
+      setExcerpt(pane.contains(range.startContainer) && pane.contains(range.endContainer)
+        ? { noteId: selectedId, text: selection.toString().trim() }
+        : null);
+    }
+    document.addEventListener('selectionchange', readSelection);
+    return () => document.removeEventListener('selectionchange', readSelection);
+  }, [selectedId]);
+
+  const selectedText = excerpt !== null && excerpt.noteId === selected?.id ? excerpt.text : '';
+
+  async function studySelection() {
+    if (selected === null || selectedText === '' || startingStudy) return;
+    if (selectedText.length > 4000) {
+      setError('请选取不超过 4,000 字符的笔记段落。');
+      return;
+    }
+    setStartingStudy(true);
+    setError(null);
+    try {
+      await onStudyExcerpt(selected.id, selectedText);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setStartingStudy(false);
+    }
+  }
   const total = notebooks.reduce((sum, n) => sum + n.noteCount, 0) + unfiledCount;
 
   function startNew() {
@@ -115,16 +206,19 @@ export default function NotesView() {
       body: '',
       bodyFormat: 'html',
       notebookId: filter.kind === 'notebook' ? filter.id : null,
+      timestamp: new Date().toISOString(),
     });
   }
 
   function startEdit(note: NoteItem) {
+    setFullscreen(true);
     setEditing({
       id: note.id,
       title: note.title,
       body: toEditorHtml(note.body, note.bodyFormat),
       bodyFormat: 'html',
       notebookId: note.notebookId ?? null,
+      timestamp: note.createdAt || note.updatedAt,
     });
   }
 
@@ -144,7 +238,8 @@ export default function NotesView() {
           ? await createNote(
               editing.title.trim(), editing.body, editing.notebookId, editing.bodyFormat)
           : await updateNote(editing.id, editing.title.trim(), editing.body, editing.bodyFormat);
-      setEditing(null);
+      closeEditor();
+      setOpenedNote(saved);
       setSelectedId(saved.id);
       await reload();
     } catch (cause) {
@@ -154,17 +249,29 @@ export default function NotesView() {
     }
   }
 
-  async function newNotebook() {
-    const name = window.prompt('笔记本名称（例如：人际沟通 / Agent 技术）');
-    if (name === null || name.trim() === '') {
-      return;
-    }
+  function closeNotebookForm() {
+    setNotebookName(null);
+    setNotebookError(null);
+    requestAnimationFrame(() => addNotebookButton.current?.focus());
+  }
+
+  async function newNotebook(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = notebookName?.trim();
+    if (!name || creatingNotebook) return;
+
+    setCreatingNotebook(true);
+    setNotebookError(null);
     try {
-      const created = await createNotebook(name.trim());
+      const created = await createNotebook(name);
+      setNotebooks((items) => items.some((item) => item.id === created.id) ? items : [...items, created]);
+      setQuery('');
       setFilter({ kind: 'notebook', id: created.id });
-      await reload();
+      closeNotebookForm();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setNotebookError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setCreatingNotebook(false);
     }
   }
 
@@ -187,6 +294,7 @@ export default function NotesView() {
     }
     try {
       await deleteNotebook(id);
+      setOpenedNote((note) => note?.notebookId === id ? { ...note, notebookId: null } : note);
       setFilter({ kind: 'all' });
       await reload();
     } catch (cause) {
@@ -197,6 +305,7 @@ export default function NotesView() {
   async function moveTo(id: string, notebookId: string | null) {
     try {
       await moveNote(id, notebookId);
+      setOpenedNote((note) => note?.id === id ? { ...note, notebookId } : note);
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -206,32 +315,21 @@ export default function NotesView() {
   const listRows =
     query.trim() === ''
       ? notes
-      : results.map((r) => ({
-          id: r.id,
-          title: r.title,
-          body: r.snippet,
-          bodyFormat: 'markdown' as const,
-          status: 'active' as const,
-          source: 'user' as const,
-          termId: null,
-          notebookId: null,
-          createdAt: '',
-          updatedAt: '',
-        }));
+      : results.map((hit) => ({ ...hit, body: hit.snippet }));
 
   return (
-    <main className="app wide notes-page">
-      <div className="row space-between" style={{ marginBottom: 14 }}>
-        <div>
-          <div className="eyebrow">知识库</div>
-          <h1>笔记（{total}）</h1>
-        </div>
-        <div className="row" style={{ gap: 8 }}>
-          <button className="primary" onClick={startNew}>
-            + 写笔记
-          </button>
-        </div>
-      </div>
+    <main className={`app wide notes-page library-page${fullscreenEditing ? ' notes-fullscreen' : ''}`}
+          onKeyDown={(event) => {
+            if (fullscreenEditing && event.key === 'Escape'
+                && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+              event.preventDefault();
+              setFullscreen(false);
+            }
+          }}>
+      <header ref={libraryHeader} className="row space-between library-header">
+        <h1>笔记 <span className="library-count">{total} 篇</span></h1>
+        <button className="primary" onClick={startNew}>+ 写笔记</button>
+      </header>
 
       {error !== null && (
         <p className="error" role="alert">
@@ -239,7 +337,7 @@ export default function NotesView() {
         </p>
       )}
 
-      <div className="notes-3col">
+      <div className={`notes-3col${showContent ? ' notes-show-content' : ''}`}>
         {/* ① 笔记本 */}
         <aside className="notebook-rail">
           <button
@@ -261,7 +359,7 @@ export default function NotesView() {
           {notebooks.map((n) => (
             <div
               key={n.id}
-              className={`notebook-item ${
+              className={`notebook-item notebook-cover ${
                 filter.kind === 'notebook' && filter.id === n.id ? 'active' : ''
               }`}
               onClick={() => setFilter({ kind: 'notebook', id: n.id })}
@@ -288,16 +386,49 @@ export default function NotesView() {
               </span>
             </div>
           ))}
-          <button className="notebook-add" onClick={() => void newNotebook()}>
-            + 新建笔记本
-          </button>
+          {notebookName === null ? (
+            <button className="notebook-add" ref={addNotebookButton} onClick={() => setNotebookName('')}>
+              + 新建笔记本
+            </button>
+          ) : (
+            <form className="notebook-create" onSubmit={(event) => void newNotebook(event)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && !event.nativeEvent.isComposing && !creatingNotebook) {
+                      event.preventDefault();
+                      closeNotebookForm();
+                    }
+                  }}>
+              <label htmlFor="new-notebook-name">笔记本名称</label>
+              <input id="new-notebook-name" autoFocus autoComplete="off" maxLength={60}
+                     placeholder="例如：阅读笔记" value={notebookName} disabled={creatingNotebook}
+                     aria-invalid={notebookError !== null}
+                     aria-describedby={notebookError !== null ? 'notebook-create-error' : undefined}
+                     onChange={(event) => {
+                       setNotebookName(event.target.value);
+                       setNotebookError(null);
+                     }} />
+              {notebookError !== null && (
+                <p className="error" id="notebook-create-error" role="alert">{notebookError}</p>
+              )}
+              <div className="notebook-create-actions">
+                <button type="button" className="ghost" onClick={closeNotebookForm} disabled={creatingNotebook}>
+                  取消
+                </button>
+                <button type="submit" className="primary"
+                        disabled={creatingNotebook || notebookName.trim() === ''}>
+                  {creatingNotebook ? '创建中…' : '创建'}
+                </button>
+              </div>
+            </form>
+          )}
         </aside>
 
         {/* ② 列表 + 搜索 */}
         <section className="note-list-pane">
           <input
             className="note-search-input"
-            placeholder="搜自己的笔记（语义搜索）…"
+            aria-label="搜索笔记"
+            placeholder="搜索笔记…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -308,22 +439,24 @@ export default function NotesView() {
 
           <ul className="note-rows">
             {listRows.map((n) => (
-              <li
-                key={n.id}
-                className={`note-row ${selectedId === n.id ? 'active' : ''}`}
-                onClick={() => {
-                  setSelectedId(n.id);
-                  setEditing(null);
-                }}
-              >
-                <div className="note-row-title">{n.title}</div>
-                <div className="note-row-snippet">{snippet(n.body)}</div>
-                <div className="note-row-meta">
-                  <span className={`badge ${n.source === 'agent' ? 'status-confirmed' : ''}`}>
-                    {n.source === 'agent' ? 'Agent' : '手写'}
+              <li key={n.id}>
+                <button className={`note-row ${selectedId === n.id ? 'active' : ''}`}
+                        aria-current={selectedId === n.id ? 'true' : undefined}
+                        onClick={() => {
+                          setSelectedId(n.id);
+                          closeEditor();
+                        }}>
+                  <span className="note-row-title">{n.title}</span>
+                  <span className="note-row-snippet">{snippet(n.body)}</span>
+                  <span className="note-row-meta">
+                    {n.updatedAt && <time dateTime={n.updatedAt}>{n.updatedAt.slice(0, 10)}</time>}
+                    {n.source === 'agent' || n.source === 'user' ? (
+                      <span className={n.source === 'agent' ? 'note-row-source-agent' : undefined}>
+                        {n.source === 'agent' ? 'Agent 生成' : '手写'}
+                      </span>
+                    ) : null}
                   </span>
-                  {n.updatedAt !== '' && <span>{n.updatedAt.slice(0, 10)}</span>}
-                </div>
+                </button>
               </li>
             ))}
           </ul>
@@ -336,18 +469,41 @@ export default function NotesView() {
 
         {/* ③ 正文 / 编辑器 */}
         <section className="note-content-pane">
+          {editing === null && (
+            <button className="ghost notes-back" onClick={() => setSelectedId(null)}>
+              ← 返回笔记列表
+            </button>
+          )}
           {editing !== null ? (
             <>
-              <input
-                className="note-title-input"
-                placeholder="标题"
-                value={editing.title}
-                onChange={(e) => setEditing({ ...editing, title: e.target.value })}
-              />
+              <div className="note-heading">
+                <input className="note-title-input" aria-label="标题" placeholder="标题"
+                       autoFocus value={editing.title}
+                       onChange={(event) => {
+                         const title = event.currentTarget.value;
+                         setEditing((draft) => draft === null ? null : { ...draft, title });
+                       }} />
+                <NoteTimestamp value={editing.timestamp} />
+              </div>
               <RichEditor
+                key={editing.id ?? 'new'}
                 value={editing.body}
-                onChange={(html) => setEditing({ ...editing, body: html })}
-                placeholder="开始写…（可以直接 Ctrl+V 粘贴截图）"
+                onChange={(body) => setEditing((draft) => draft === null ? null : { ...draft, body })}
+                toolbarActions={(
+                  <>
+                    {uploading && <span className="muted" role="status">上传中…</span>}
+                    <button type="button" className="ghost" title={fullscreenEditing ? '退出全屏（Esc）' : '全屏编辑'}
+                            onClick={() => setFullscreen((active) => !active)}>
+                      {fullscreenEditing ? '退出全屏' : '全屏'}
+                    </button>
+                    <button className="ghost" onClick={closeEditor} disabled={saving || uploading}>
+                      取消
+                    </button>
+                    <button className="primary" onClick={() => void save()} disabled={saving || uploading}>
+                      {saving ? '保存中…' : '保存笔记'}
+                    </button>
+                  </>
+                )}
                 onUploadImage={async (file) => {
                   setUploading(true);
                   try {
@@ -360,30 +516,18 @@ export default function NotesView() {
                   }
                 }}
               />
-              <div className="row space-between">
-                <span className="muted">
-                  {uploading ? '图片上传中…' : '粘贴截图会自动上传'}
-                </span>
-                <div className="row" style={{ gap: 8 }}>
-                  <button className="ghost" onClick={() => setEditing(null)} disabled={saving}>
-                    取消
-                  </button>
-                  <button
-                    className="primary"
-                    onClick={() => void save()}
-                    disabled={saving || uploading}
-                  >
-                    {saving ? '保存中…' : '保存笔记'}
-                  </button>
-                </div>
-              </div>
+
             </>
           ) : selected !== null ? (
             <>
               <div className="row space-between note-content-head">
-                <h2>{selected.title}</h2>
-                <div className="row" style={{ gap: 8 }}>
+                <div className="note-heading">
+                  <h2>{selected.title}</h2>
+                  <NoteTimestamp value={selected.createdAt || selected.updatedAt} />
+                </div>
+                <div className="row note-content-actions">
                   <select
+                    aria-label="移动到笔记本"
                     className="note-move"
                     value={selected.notebookId ?? ''}
                     onChange={(e) =>
@@ -397,27 +541,30 @@ export default function NotesView() {
                       </option>
                     ))}
                   </select>
+                  <button className={selectedText === '' ? 'ghost' : 'primary'}
+                          disabled={selectedText === '' || startingStudy}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => void studySelection()}>
+                    {startingStudy ? '正在打开学习对话…' : '学习选中内容'}
+                  </button>
                   <button className="ghost" onClick={() => startEdit(selected)}>
                     编辑
                   </button>
                 </div>
               </div>
-              <p className="muted" style={{ marginTop: 0 }}>
-                {selected.source === 'agent' ? 'Agent 生成' : '手写'} ·{' '}
-                {new Date(selected.updatedAt).toLocaleString()}
-              </p>
-              <RichEditor
-                value={
-                  selected.bodyFormat === 'html'
-                    ? selected.body
-                    : toEditorHtml(selected.body, selected.bodyFormat)
-                }
-                editable={false}
-              />
+              <div ref={readingPane} className="note-reading-pane">
+                <RichEditor
+                  value={
+                    selected.bodyFormat === 'html'
+                      ? selected.body
+                      : toEditorHtml(selected.body, selected.bodyFormat)
+                  }
+                  editable={false}
+                />
+              </div>
             </>
           ) : (
             <div className="note-empty">
-              <div className="note-empty-icon">📄</div>
               <p>选择一篇笔记</p>
               <p className="muted">从中间列表点一篇，或者新建一篇。</p>
               <button className="primary" onClick={startNew}>

@@ -78,6 +78,7 @@ public class TeachService {
                 Map<String, Object> body = new LinkedHashMap<>(result);
                 body.put("agentAttempts", attempt + 1);
                 body.put("materials", materials.titles(refs));
+                body.put("materialReferences", materials.references(refs));
                 return body;
             } catch (ApiException e) {
                 if (isRetryable(e.code())) {
@@ -93,14 +94,14 @@ public class TeachService {
 
     // ---------- 流式（SSE） ----------
 
-    public SseEmitter streamTeach(UUID termId) {
+    public SseEmitter streamTeach(UUID termId, UUID conversationId) {
         final UUID ownerId = TenantContext.require();
         SseEmitter emitter = new SseEmitter(180_000L);
 
         executor.execute(() -> {
             TenantContext.set(ownerId);
             try {
-                streamTeachCore(ownerId, termId, (name, data) -> sendEvent(emitter, name, data));
+                streamTeachCore(ownerId, termId, conversationId, (name, data) -> sendEvent(emitter, name, data));
                 emitter.complete();
             } catch (Exception e) {
                 log.warn("流式讲解失败: {}", e.getMessage());
@@ -127,6 +128,10 @@ public class TeachService {
      * <p>事件序列：delta / retry / done / audit / error。
      */
     public void streamTeachCore(UUID ownerId, UUID termId, TeachSink sink) {
+        streamTeachCore(ownerId, termId, null, sink);
+    }
+
+    private void streamTeachCore(UUID ownerId, UUID termId, UUID conversationId, TeachSink sink) {
         ExplanationProposer proposer = proposerProvider.getIfAvailable();
         if (proposer == null) {
             sink.send("error", Map.of(
@@ -148,7 +153,7 @@ public class TeachService {
         }
 
         int remaining = remainingBudget(ownerId, termId);
-        var refs = materials.forQuery(displayName(ownerId, termId), 3);
+        var refs = materials.forQuery(displayName(ownerId, termId), 3, conversationId);
         String lastError = null;
 
         for (int attempt = 0; attempt <= MAX_KERNEL_RETRIES; attempt++) {
@@ -183,6 +188,7 @@ public class TeachService {
                 done.put("status", "explained");
                 done.put("agentAttempts", attempt + 1);
                 done.put("materials", materials.titles(refs));
+                done.put("materialReferences", materials.references(refs));
                 sink.send("done", done);
 
                 // 审计放在 done 之后：不拖慢用户看到讲解，失败也不影响

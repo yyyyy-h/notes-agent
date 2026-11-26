@@ -123,6 +123,8 @@ class NoteSearchTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].title").value("幂等笔记"))
+                .andExpect(jsonPath("$.items[0].source").value("user"))
+                .andExpect(jsonPath("$.items[0].updatedAt").isNotEmpty())
                 .andExpect(jsonPath("$.items[0].score").exists());
     }
 

@@ -48,5 +48,5 @@ export default function RichImage({ src, alt }: { src: string; alt?: string }) {
   if (blobUrl === null) {
     return <span className="muted">[图片加载中…]</span>;
   }
-  return <img className="md-image" src={blobUrl} alt={alt ?? ''} />;
+  return <img className="md-image" src={blobUrl} alt={alt ?? ''} draggable={false} />;
 }

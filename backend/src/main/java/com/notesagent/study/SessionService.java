@@ -31,13 +31,15 @@ public class SessionService {
     private final TermStateRepository states;
     private final TermRepository terms;
     private final EdgeRepository edges;
+    private final RecitationRepository recitations;
 
     public SessionService(SessionRepository sessions, TermStateRepository states,
-                          TermRepository terms, EdgeRepository edges) {
+                          TermRepository terms, EdgeRepository edges, RecitationRepository recitations) {
         this.sessions = sessions;
         this.states = states;
         this.terms = terms;
         this.edges = edges;
+        this.recitations = recitations;
     }
 
     public Map<String, Object> start(UUID targetTermId) {
@@ -112,7 +114,12 @@ public class SessionService {
         m.put("backEdgeEnabled", row.backEdgeEnabled());
         if (row.currentTermId() != null) {
             m.put("currentTermId", row.currentTermId().toString());
-            m.put("currentTermStatus", states.status(ownerId, row.currentTermId()).orElse(null));
+            String status = states.status(ownerId, row.currentTermId()).orElse(null);
+            m.put("currentTermStatus", status);
+            if ("judging".equals(status)) {
+                recitations.latestPassingRecitation(ownerId, row.currentTermId())
+                        .ifPresent(id -> m.put("pendingRecitationId", id.toString()));
+            }
         }
         return m;
     }

@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,7 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/goals")
 public class GoalController {
 
-    public record ProposeRequest(@NotBlank @Size(max = 200) String goal) {
+    public record ProposeRequest(@NotBlank @Size(max = 200) String goal, UUID conversationId) {
     }
 
     public record PlanBody(
@@ -48,7 +49,7 @@ public class GoalController {
 
     @PostMapping("/propose")
     public Map<String, Object> propose(@jakarta.validation.Valid @RequestBody ProposeRequest request) {
-        PlanPort.Plan plan = goals.propose(request.goal());
+        PlanPort.Plan plan = goals.propose(request.goal(), request.conversationId());
         return Map.of(
                 "goal", request.goal(),
                 "plan", toJson(plan));

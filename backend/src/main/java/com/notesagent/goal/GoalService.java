@@ -41,17 +41,19 @@ public class GoalService {
     private final TermRepository terms;
     private final EdgeRepository edges;
     private final TermIntakeService intake;
+    private final com.notesagent.retrieval.MaterialService materials;
 
     public GoalService(PlanPort planPort, TermRepository terms, EdgeRepository edges,
-                       TermIntakeService intake) {
+                       TermIntakeService intake, com.notesagent.retrieval.MaterialService materials) {
         this.planPort = planPort;
         this.terms = terms;
         this.edges = edges;
         this.intake = intake;
+        this.materials = materials;
     }
 
     /** 提议一条学习路径（不落库）。goalText 可以是自然语言，规范名由模型给出。 */
-    public PlanPort.Plan propose(String goalText) {
+    public PlanPort.Plan propose(String goalText, UUID conversationId) {
         UUID ownerId = TenantContext.require();
         String raw = goalText == null ? "" : goalText.trim();
         if (raw.isEmpty()) {
@@ -79,7 +81,8 @@ public class GoalService {
             }
         }
 
-        PlanPort.Plan plan = planPort.propose(ownerId, raw, existing, existingEdges);
+        PlanPort.Plan plan = planPort.propose(ownerId, raw, existing, existingEdges,
+                materials.fromConversation(conversationId));
         plan = dropMasteredPrerequisites(plan, ownerId);
         validate(plan);
         return plan;
