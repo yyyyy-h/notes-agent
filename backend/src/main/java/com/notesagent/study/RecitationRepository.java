@@ -23,7 +23,7 @@ public class RecitationRepository {
 
     public Optional<UUID> findByIdempotencyKey(UUID ownerId, String key) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                        "select id from app.recitations where owner_id = ? and idempotency_key = ?",
+                        "select id from teaching_workflow.recitations where owner_id = ? and idempotency_key = ?",
                         (rs, n) -> rs.getObject("id", UUID.class), ownerId, key)
                 .stream().findFirst());
     }
@@ -31,7 +31,7 @@ public class RecitationRepository {
     public void insertRecitation(UUID id, UUID ownerId, UUID sessionId, UUID termId,
                                  String text, String idempotencyKey) {
         tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "insert into app.recitations (id, owner_id, session_id, term_id, text, idempotency_key) "
+                "insert into teaching_workflow.recitations (id, owner_id, session_id, term_id, text, idempotency_key) "
                         + "values (?, ?, ?, ?, ?, ?)",
                 id, ownerId, sessionId, termId, text, idempotencyKey));
     }
@@ -40,7 +40,7 @@ public class RecitationRepository {
                                 String verdict, String missingElementsJson, UUID overrideOf,
                                 String reason) {
         tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "insert into app.judgements (id, owner_id, recitation_id, stage, verdict, "
+                "insert into teaching_workflow.judgements (id, owner_id, recitation_id, stage, verdict, "
                         + "missing_elements, override_of, reason) values (?, ?, ?, ?, ?, "
                         + "cast(? as jsonb), ?, ?)",
                 id, ownerId, recitationId, stage, verdict, missingElementsJson, overrideOf, reason));
@@ -49,7 +49,7 @@ public class RecitationRepository {
     public List<JudgementRow> judgementsOf(UUID ownerId, UUID recitationId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
                 "select id, stage, verdict, missing_elements::text as missing, override_of, reason "
-                        + "from app.judgements where owner_id = ? and recitation_id = ? "
+                        + "from teaching_workflow.judgements where owner_id = ? and recitation_id = ? "
                         + "order by created_at asc",
                 (rs, n) -> new JudgementRow(
                         rs.getObject("id", UUID.class),
@@ -64,7 +64,7 @@ public class RecitationRepository {
     /** 最近一条 LLM 判定的结论（用于确认时的守卫）。 */
     public Optional<String> latestLlmVerdict(UUID ownerId, UUID recitationId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                        "select verdict from app.judgements where owner_id = ? and recitation_id = ? "
+                        "select verdict from teaching_workflow.judgements where owner_id = ? and recitation_id = ? "
                                 + "and stage = 'llm' order by created_at desc limit 1",
                         (rs, n) -> rs.getString("verdict"), ownerId, recitationId)
                 .stream().findFirst());
@@ -72,8 +72,8 @@ public class RecitationRepository {
 
     public Optional<UUID> latestPassingRecitation(UUID ownerId, UUID termId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
-                        select r.id from app.recitations r
-                        join app.judgements j on j.recitation_id = r.id and j.owner_id = r.owner_id
+                        select r.id from teaching_workflow.recitations r
+                        join teaching_workflow.judgements j on j.recitation_id = r.id and j.owner_id = r.owner_id
                         where r.owner_id = ? and r.term_id = ? and j.stage = 'llm' and j.verdict = 'pass'
                         order by j.created_at desc, j.id desc limit 1
                         """, (rs, i) -> rs.getObject("id", UUID.class), ownerId, termId)
@@ -82,7 +82,7 @@ public class RecitationRepository {
 
     public boolean recitationExists(UUID ownerId, UUID termId, UUID recitationId) {
         Long n = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
-                "select count(*) from app.recitations where id = ? and owner_id = ? and term_id = ?",
+                "select count(*) from teaching_workflow.recitations where id = ? and owner_id = ? and term_id = ?",
                 Long.class, recitationId, ownerId, termId));
         return n != null && n > 0;
     }

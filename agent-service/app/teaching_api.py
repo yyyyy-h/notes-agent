@@ -1,0 +1,172 @@
+"""供认证后的 Java 网关读写正式提交的教学快照。"""
+
+import hmac
+import logging
+import os
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from pydantic import BaseModel, Field
+from .teaching_store import PostgresTeachingStore, TraceWriteError, configured_store
+from .contract import TeachingTask
+from .dialogue import DialogueRequest, DialogueResult, respond
+from .harness import Harness
+from .provider import DeepSeekProvider, LlmUnavailable
+from .study_workflow import StudyWorkflow, WorkflowError
+
+router = APIRouter(prefix="/internal/teaching")
+log = logging.getLogger(__name__)
+
+
+class Scene(BaseModel):
+    explanation: str = Field(min_length=1, max_length=16000)
+    task: TeachingTask | None = None
+
+
+class PlanSnapshot(BaseModel):
+    plan: dict
+
+
+def gateway_owner(
+    authorization: Annotated[str | None, Header()] = None,
+    x_owner_id: Annotated[UUID | None, Header()] = None,
+) -> UUID:
+    token = os.environ.get("TEACHING_SCENE_TOKEN")
+    if not token or not authorization or not hmac.compare_digest(
+            authorization.encode(), f"Bearer {token}".encode()) or x_owner_id is None:
+        raise HTTPException(401, "教学网关身份无效")
+    return x_owner_id
+
+
+def require_store() -> PostgresTeachingStore:
+    store = configured_store()
+    if store is None:
+        raise HTTPException(503, "教学持久层未启用")
+    return store
+
+
+@router.post("/dialogue", response_model=DialogueResult)
+def dialogue(req: DialogueRequest, owner: Annotated[UUID, Depends(gateway_owner)],
+             store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> DialogueResult:
+    harness = None
+    try:
+        provider = DeepSeekProvider.from_env()
+        harness = Harness(provider, req.requestId)
+        return respond(req, provider, harness)
+    except (LlmUnavailable, ValueError) as error:
+        if harness is not None:
+            harness.outcome = "failed"
+        raise HTTPException(503, "对话服务暂时不可用") from error
+    finally:
+        if harness is not None:
+            try:
+                store.save_dialogue_trace(owner, req.conversationId, harness)
+            except TraceWriteError:
+                log.warning("对话追踪保存失败，请求 %s", harness.request_id)
+
+
+@router.get("/dialogue/traces/{request}")
+def dialogue_trace(request: UUID, owner: Annotated[UUID, Depends(gateway_owner)],
+                   store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> dict:
+    trace = store.read_dialogue_trace(owner, request)
+    if trace is None:
+        raise HTTPException(404, "对话调用记录不存在")
+    return trace
+
+
+@router.put("/scenes/{conversation}/{session}/{term}", status_code=204)
+def save_scene(conversation: UUID, session: UUID, term: UUID, scene: Scene,
+               owner: Annotated[UUID, Depends(gateway_owner)],
+               store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> Response:
+    store.save(owner, conversation, session, term, scene.explanation, scene.task)
+    return Response(status_code=204)
+
+
+@router.get("/scenes/{conversation}/{session}/{term}", response_model=Scene)
+def read_scene(conversation: UUID, session: UUID, term: UUID,
+               owner: Annotated[UUID, Depends(gateway_owner)],
+               store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> Scene:
+    row = store.read(owner, conversation, session, term)
+    if row is None:
+        raise HTTPException(404, "暂无教学现场")
+    return Scene(explanation=row[0], task=row[1])
+
+
+@router.put("/plans/{conversation}/{session}/{version}", status_code=204)
+def save_plan(conversation: UUID, session: UUID, version: UUID, snapshot: PlanSnapshot,
+              owner: Annotated[UUID, Depends(gateway_owner)],
+              store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> Response:
+    if not store.save_plan(owner, conversation, session, version, snapshot.plan):
+        raise HTTPException(409, "已采用的计划版本内容不同")
+    return Response(status_code=204)
+
+
+@router.get("/plans/{conversation}/{session}/{version}", response_model=PlanSnapshot)
+def read_plan(conversation: UUID, session: UUID, version: UUID,
+              owner: Annotated[UUID, Depends(gateway_owner)],
+              store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> PlanSnapshot:
+    plan = store.read_plan(owner, conversation, session, version)
+    if plan is None:
+        raise HTTPException(404, "暂无此计划版本")
+    return PlanSnapshot(plan=plan)
+
+
+def workflow(owner: Annotated[UUID, Depends(gateway_owner)],
+             store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> StudyWorkflow:
+    return StudyWorkflow(store, owner)
+
+
+Workflow = Annotated[StudyWorkflow, Depends(workflow)]
+
+
+class Restatement(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    idempotencyKey: str = Field(min_length=1)
+    sessionId: UUID | None = None
+    judgeEnabled: bool
+
+
+class StateChange(BaseModel):
+    sessionId: UUID | None = None
+    reason: str | None = None
+
+
+@router.post("/workflow/sessions/start/{target}")
+def start_session(target: UUID, flow: Workflow):
+    return flow.start(target)
+
+
+@router.get("/workflow/sessions/{session}")
+def get_session(session: UUID, flow: Workflow):
+    return flow.get(session)
+
+
+@router.post("/workflow/sessions/{session}/next")
+def advance_session(session: UUID, flow: Workflow):
+    return flow.advance(session)
+
+
+@router.put("/workflow/adoptions/{conversation}/{version}/{session}", status_code=204)
+def adopt_plan(conversation: UUID, version: UUID, session: UUID, flow: Workflow):
+    flow.adopt(conversation, version, session)
+    return Response(status_code=204)
+
+
+@router.post("/workflow/terms/{term}/restatement")
+def restate(term: UUID, request: Restatement, flow: Workflow):
+    provider = DeepSeekProvider.from_env if request.judgeEnabled else None
+    return flow.restate(term, request.sessionId, request.text, request.idempotencyKey, provider)
+
+
+@router.post("/workflow/terms/{term}/confirm/{recitation}")
+def confirm(term: UUID, recitation: UUID, flow: Workflow):
+    return flow.confirm(term, recitation)
+
+
+@router.post("/workflow/terms/{term}/state/{action}")
+def change(term: UUID, action: Literal["self-confirm", "retry", "relearn", "abandon"],
+           request: StateChange, flow: Workflow):
+    if action == "abandon" and not (request.reason or "").strip():
+        raise WorkflowError(400, "REASON_REQUIRED", "放弃必须填写理由")
+    return flow.change(term, action, request.sessionId, request.reason)

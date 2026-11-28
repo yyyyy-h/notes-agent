@@ -42,6 +42,31 @@ class TermFact(BaseModel):
     definition: str | None = Field(default=None, max_length=5000)
 
 
+class RecentTurn(BaseModel):
+    role: Literal["you", "agent"]
+    text: str = Field(min_length=1, max_length=800)
+
+
+class TeachingTask(BaseModel):
+    goal: str = Field(max_length=200)
+    why: str = Field(max_length=300)
+    focus: str = Field(max_length=300)
+    nextUse: str = Field(max_length=300)
+
+
+class MechanismStep(BaseModel):
+    id: str = Field(pattern=r"^step-[1-6]$")
+    text: str = Field(min_length=1, max_length=500)
+
+
+class PrerequisiteEvidence(BaseModel):
+    query: str = Field(min_length=1, max_length=100)
+    name: str = Field(max_length=200)
+    definition: str = Field(max_length=1000)
+    status: str = Field(max_length=30)
+    relations: list[str] = Field(max_length=6)
+
+
 class Facts(BaseModel):
     term: TermFact
     anchors: list[TermRef] = Field(default_factory=list, max_length=32)
@@ -50,6 +75,11 @@ class Facts(BaseModel):
     materials: list[Material] = Field(default_factory=list, max_length=8)
     restatement: str | None = Field(default=None, max_length=5000)
     question: str | None = Field(default=None, max_length=2000)
+    recent_turns: list[RecentTurn] = Field(default_factory=list, max_length=8)
+    teaching_task: TeachingTask | None = None
+    mechanism_steps: list[MechanismStep] = Field(default_factory=list, max_length=6)
+    prerequisite_evidence: PrerequisiteEvidence | None = None
+    revision_feedback: str | None = Field(default=None, max_length=2000)
     audit_text: str | None = Field(default=None, max_length=6000)
     explanation: str | None = Field(default=None, max_length=6000)
     declared_terms: list[str] = Field(default_factory=list, max_length=10)
@@ -91,6 +121,8 @@ class PlanNode(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     status: TermStatus
     why: str | None = Field(default=None, max_length=300)
+    focus: str | None = Field(default=None, max_length=300)
+    nextUse: str | None = Field(default=None, max_length=300)
 
 
 class PlanEdge(BaseModel):
@@ -108,9 +140,17 @@ class PlanProposal(BaseModel):
     rationale: str | None = Field(default=None, max_length=500)
 
 
+class LearningDiagnosis(BaseModel):
+    kind: Literal["check_inference", "causal_gap", "relation_gap", "prerequisite_gap", "unclear"]
+    evidence: str = Field(min_length=2, max_length=120)
+    stuck_at: str = Field(min_length=1, max_length=200)
+
+
 class Answer(BaseModel):
     answer: str = Field(min_length=2, max_length=4000)
     new_terms: list[DeclaredTerm] = Field(default_factory=list, max_length=2)
+    lookup_prerequisite: str | None = Field(default=None, min_length=1, max_length=100)
+    learning_diagnosis: LearningDiagnosis | None = None
 
 
 class SuspectedTerm(BaseModel):

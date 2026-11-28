@@ -57,6 +57,12 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return parsed as T;
 }
 
+export const respondToDialogue = (text: string, conversationId?: string) =>
+  api<{ action: 'reply'; answer: string } | { action: 'study'; goal: string }>('/api/conversations/respond', {
+    method: 'POST',
+    body: JSON.stringify({ text, conversationId }),
+  });
+
 // ---------- 类型 ----------
 
 export type TermName = { display: string; kind: string };
@@ -147,15 +153,32 @@ export const teach = (termId: string) =>
     agentAttempts: number;
   }>(`/api/terms/${termId}/teach`, { method: 'POST' });
 
+export type TeachingDiagram = {
+  knowledgeMap: string;
+  mechanismSteps: { id: string; text: string }[];
+  commentary: string;
+};
+
+export function readTeachingDiagram(value: unknown): TeachingDiagram | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const diagram = value as Partial<TeachingDiagram>;
+  if (typeof diagram.knowledgeMap !== 'string' || typeof diagram.commentary !== 'string'
+      || !Array.isArray(diagram.mechanismSteps) || !diagram.mechanismSteps.length
+      || !diagram.mechanismSteps.every((step, index) => step?.id === `step-${index + 1}` && typeof step.text === 'string')) {
+    return undefined;
+  }
+  return diagram as TeachingDiagram;
+}
+
 export type TeachStreamHandlers = {
-  onDelta: (text: string) => void;
-  /** 上一稿被内核拒绝，服务端正在重写；前端应丢弃当前草稿 */
-  onRetry?: (attempt: number, reason: string) => void;
+  /** 上一稿未通过校验，服务端正在重写。 */
+  onRetry?: () => void;
   /** 讲解落库后的审计：可能"被引入但没声明"的概念词（只提示） */
   onAudit?: (suspected: { name: string; why: string }[]) => void;
   onDone: (result: {
     status: string;
     explanation: string;
+    diagram?: TeachingDiagram;
     newTerms: string[];
     newTermIds?: string[];
     newTermCount: number;
@@ -163,13 +186,13 @@ export type TeachStreamHandlers = {
     materials?: string[];
     materialReferences?: NoteReference[];
   }) => void;
-  onError: (code: string, message: string) => void;
+  onError: (code: string, message: string, reason?: string) => void;
 };
 
 /**
  * 流式讲解（SSE）。
  *
- * 服务端事件：delta（增量文本）/ done（校验通过，草稿转正）/ error（被内核拒绝，草稿作废）。
+ * 正文只从校验通过的 done 事件读取。
  * 不用 EventSource：它无法带 Authorization 头。
  */
 export async function teachStream(
@@ -220,20 +243,19 @@ function handleBlock(block: string, handlers: TeachStreamHandlers): void {
   }
   try {
     const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-    if (event === 'delta') {
-      handlers.onDelta(String(payload.text ?? ''));
-    } else if (event === 'audit') {
+    if (event === 'audit') {
       const list = (payload.suspected as { name?: string; why?: string }[] | undefined) ?? [];
       handlers.onAudit?.(
         list.map((x) => ({ name: String(x.name ?? ''), why: String(x.why ?? '') }))
           .filter((x) => x.name !== ''),
       );
     } else if (event === 'retry') {
-      handlers.onRetry?.(Number(payload.attempt ?? 0), String(payload.reason ?? ''));
+      handlers.onRetry?.();
     } else if (event === 'done') {
       handlers.onDone({
         status: String(payload.status ?? 'explained'),
         explanation: String(payload.explanation ?? ''),
+        diagram: readTeachingDiagram(payload.diagram),
         newTerms: (payload.newTerms as string[] | undefined) ?? [],
         newTermIds: (payload.newTermIds as string[] | undefined) ?? [],
         newTermCount: Number(payload.newTermCount ?? 0),
@@ -241,7 +263,8 @@ function handleBlock(block: string, handlers: TeachStreamHandlers): void {
         materialReferences: payload.materialReferences as NoteReference[] | undefined,
       });
     } else if (event === 'error') {
-      handlers.onError(String(payload.code ?? 'AGENT_ERROR'), String(payload.message ?? '未知错误'));
+      handlers.onError(String(payload.code ?? 'AGENT_ERROR'), String(payload.message ?? '未知错误'),
+        typeof payload.reason === 'string' ? payload.reason : undefined);
     }
   } catch {
     // 单个事件解析失败不影响后续
@@ -305,7 +328,7 @@ export const adoptNote = (noteId: string) =>
   }>(`/api/notes/${noteId}/adopt`, { method: 'POST' });
 
 /** 追问：答疑不改变学习状态。 */
-export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = 'brief') =>
+export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = 'brief', conversationId?: string) =>
   api<{
     termId: string;
     status: string;
@@ -313,11 +336,12 @@ export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = '
     newTerms: string[];
     mode: string;
     warnings?: string[];
+    expandedPrerequisite?: string;
     materials?: string[];
     materialReferences?: NoteReference[];
   }>(
     `/api/terms/${termId}/ask`,
-    { method: 'POST', body: JSON.stringify({ question, style: mode }) },
+    { method: 'POST', body: JSON.stringify({ question, style: mode, conversationId }) },
   );
 
 /** 自认掌握：判定未通过时，用户宣布自己会了（证据标记 self）。 */
@@ -329,7 +353,7 @@ export const retryBlocked = (termId: string) =>
 
 // ---------- 目标分解 ----------
 
-export type PlanNode = { name: string; status: string; why: string };
+export type PlanNode = { name: string; status: string; why: string; focus?: string; nextUse?: string };
 export type PlanEdge = { from: string; to: string; type: string; why: string };
 export type Plan = {
   goal: string;

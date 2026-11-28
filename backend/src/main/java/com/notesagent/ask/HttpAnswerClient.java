@@ -17,6 +17,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 /** 通过 HTTP 调 Python 的 `/v1/ask`。 */
 @Component
@@ -45,9 +46,32 @@ public class HttpAnswerClient implements AnswerPort {
     @Override
     public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
                       String mode, java.util.List<com.notesagent.retrieval.Material> materials) {
+        return ask(ownerId, termName, question, remainingBudget, mode,
+                new Context(null, null, List.of(), materials, null, null));
+    }
+
+    @Override
+    public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
+                      String mode, Context context) {
         Map<String, Object> facts = new LinkedHashMap<>();
-        facts.put("term", Map.of("name", termName));
+        facts.put("term", context.definition() == null ? Map.of("name", termName)
+                : Map.of("name", termName, "definition", context.definition()));
         facts.put("question", question);
+        if (context.explanation() != null) {
+            facts.put("explanation", context.explanation());
+            var diagram = com.notesagent.study.TeachingDiagram.fromExplanation(context.explanation());
+            if (diagram != null) facts.put("mechanism_steps", diagram.mechanismSteps());
+        }
+        if (!context.history().isEmpty()) {
+            facts.put("recent_turns", context.history());
+        }
+        if (context.teachingTask() != null) {
+            facts.put("teaching_task", context.teachingTask());
+        }
+        if (context.prerequisite() != null) {
+            facts.put("prerequisite_evidence", context.prerequisite());
+        }
+        var materials = context.materials();
         if (materials != null && !materials.isEmpty()) {
             facts.put("materials", materials.stream()
                     .map(m -> Map.of("source", m.source(), "text", m.text(),
@@ -80,12 +104,16 @@ public class HttpAnswerClient implements AnswerPort {
             JsonNode payload = root.path("payload");
             List<String> newTerms = new ArrayList<>();
             payload.path("new_terms").forEach(n -> newTerms.add(n.path("name").asText()));
-            return new Answer(payload.path("answer").asText(""), newTerms);
+            return new Answer(payload.path("answer").asText(""), newTerms,
+                    payload.path("lookup_prerequisite").asText(null));
         } catch (ApiException e) {
             throw e;
+        } catch (RestClientResponseException e) {
+            log.warn("答疑服务返回 HTTP {}", e.getStatusCode().value());
+            throw new ApiException(503, "AGENT_UNAVAILABLE", "答疑服务暂时无法处理这次请求，请重试");
         } catch (Exception e) {
-            log.warn("答疑服务调用失败: {}", e.getMessage());
-            throw new ApiException(503, "AGENT_UNAVAILABLE", "答疑服务不可用：" + e.getMessage());
+            log.warn("答疑服务调用失败: {}", e.getClass().getSimpleName());
+            throw new ApiException(503, "AGENT_UNAVAILABLE", "答疑服务暂时不可用，请重试");
         }
     }
 }

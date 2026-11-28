@@ -16,7 +16,10 @@ public interface PlanPort {
     record EdgeRef(String from, String to, String type) {
     }
 
-    record Node(String name, String status, String why) {
+    record Node(String name, String status, String why, String focus, String nextUse) {
+        public Node(String name, String status, String why) {
+            this(name, status, why, null, null);
+        }
     }
 
     record Edge(String from, String to, String type, String why) {

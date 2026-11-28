@@ -40,14 +40,14 @@ export function canvasPosition(
   };
 }
 
-export function coordinateAttribute(name: string, attribute: string, max: number, defaultValue: number | null = null) {
+export function coordinateAttribute(name: string, attribute: string, max: number, defaultValue: number | null = null, min = 0) {
   return {
     default: defaultValue,
     parseHTML: (element: HTMLElement) => {
       const raw = element.getAttribute(attribute);
       if (raw === null || !/^\d+$/.test(raw)) return defaultValue;
       const value = Number(raw);
-      return value <= max ? value : defaultValue;
+      return value >= min && value <= max ? value : defaultValue;
     },
     renderHTML: (attrs: Record<string, unknown>) => attrs[name] === null ? {} : { [attribute]: attrs[name] },
   };

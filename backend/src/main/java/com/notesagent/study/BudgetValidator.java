@@ -95,6 +95,7 @@ public class BudgetValidator {
                 .reversed());
 
         boolean[] covered = new boolean[lowered.length()];
+        List<String> undefined = new ArrayList<>();
         for (TermRepository.UnconfirmedName name : hits) {
             boolean exempt = name.termId().equals(objectiveTermId)
                     || declaredKeys.contains(name.nameKey())
@@ -102,6 +103,7 @@ public class BudgetValidator {
                     || "declared_known".equals(name.status());
 
             int from = 0;
+            boolean report = false;
             while (true) {
                 int idx = lowered.indexOf(name.nameKey(), from);
                 if (idx < 0) {
@@ -110,13 +112,17 @@ public class BudgetValidator {
                 int end = idx + name.nameKey().length();
                 boolean alreadyCovered = allCovered(covered, idx, end);
                 if (!alreadyCovered && !exempt) {
-                    throw new ApiException(409, "TERM_UNDEFINED_USED",
-                            "讲解里使用了尚未解释的术语「" + name.display() + "」（status="
-                                    + name.status() + "）：请先入队并解释，或在本段声明它为新术语");
+                    report = true;
                 }
                 markCovered(covered, idx, end);
                 from = end;
             }
+            if (report) undefined.add("「" + name.display() + "」");
+        }
+        if (!undefined.isEmpty()) {
+            throw new ApiException(409, "TERM_UNDEFINED_USED",
+                    "讲解里使用了尚未解释的术语" + String.join("、", undefined)
+                            + "：请用常用词说明，或在本段预算内声明并解释必要的术语");
         }
     }
 

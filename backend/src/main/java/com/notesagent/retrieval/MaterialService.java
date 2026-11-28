@@ -11,6 +11,7 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.HtmlUtils;
 
 /**
  * RAG 的"取材料"入口：把检索结果转成喂给模型的材料。
@@ -48,6 +49,7 @@ public class MaterialService {
             return List.of();
         }
         return conversations.noteSource(TenantContext.require(), conversationId)
+                .filter(note -> hasText(note.excerpt()))
                 .map(note -> List.of(new Material(note.title(), note.excerpt(), 1, note.noteId())))
                 .orElseGet(List::of);
     }
@@ -77,6 +79,7 @@ public class MaterialService {
             List<NoteEmbeddingRepository.Hit> hits = search.search(query, limit);
             return hits.stream()
                     .filter(h -> h.similarity() >= MIN_SIMILARITY)
+                    .filter(h -> hasText(h.snippet()))
                     .map(h -> new Material(h.title(), truncate(h.snippet()), h.similarity(), h.noteId()))
                     .toList();
         } catch (Exception e) {
@@ -91,10 +94,12 @@ public class MaterialService {
     }
 
     private static String truncate(String text) {
-        if (text == null) {
-            return "";
-        }
         return text.length() <= MAX_CHARS ? text : text.substring(0, MAX_CHARS) + "…";
+    }
+
+    private static boolean hasText(String text) {
+        return text != null && HtmlUtils.htmlUnescape(text).codePoints()
+                .anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c));
     }
 
     /** 当前租户（供调用方串联时使用，避免各处重复 require）。 */

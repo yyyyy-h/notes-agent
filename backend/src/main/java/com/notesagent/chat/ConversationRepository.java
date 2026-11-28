@@ -66,12 +66,46 @@ public class ConversationRepository {
                     """, state, messageId, conversationId, ownerId);
             if (updated == 1 && sessionId != null) {
                 jdbc.update("""
+                        update app.conversation_messages
+                        set meta = meta || jsonb_build_object('acceptedSessionId', cast(? as text),
+                                                             'acceptedAt', statement_timestamp())
+                        where id = ? and owner_id = ?
+                        """, sessionId.toString(), messageId, ownerId);
+                jdbc.update("""
                         update app.conversations set current_session_id = ?, last_recitation_id = null,
                             updated_at = now() where id = ? and owner_id = ?
                         """, sessionId, conversationId, ownerId);
             }
             return updated == 1;
         });
+    }
+
+    public record AcceptedPlan(UUID versionId, UUID sessionId, String json) {
+    }
+
+    public Optional<AcceptedPlan> acceptedPlan(UUID ownerId, UUID conversationId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
+                select m.id, c.current_session_id, (m.meta->'plan')::text
+                from app.conversations c
+                join app.conversation_messages m on m.conversation_id = c.id and m.owner_id = c.owner_id
+                where c.id = ? and c.owner_id = ? and m.role = 'plan' and m.meta->>'state' = 'done'
+                  and m.meta->>'acceptedSessionId' = c.current_session_id::text
+                  and jsonb_typeof(m.meta->'plan') = 'object'
+                order by m.meta->>'acceptedAt' desc nulls last, m.created_at desc, m.id desc
+                limit 1
+                """, (rs, row) -> new AcceptedPlan(rs.getObject(1, UUID.class),
+                        rs.getObject(2, UUID.class), rs.getString(3)), conversationId, ownerId).stream().findFirst());
+    }
+
+    public Optional<AcceptedPlan> acceptedPlanVersion(UUID ownerId, UUID conversationId, UUID sessionId,
+                                                       UUID versionId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
+                select (meta->'plan')::text from app.conversation_messages
+                where id = ? and conversation_id = ? and owner_id = ?
+                  and role = 'plan' and meta->>'state' = 'done'
+                  and meta->>'acceptedSessionId' = ? and jsonb_typeof(meta->'plan') = 'object'
+                """, (rs, row) -> new AcceptedPlan(versionId, sessionId, rs.getString(1)),
+                versionId, conversationId, ownerId, sessionId.toString()).stream().findFirst());
     }
 
     public List<Conversation> list(UUID ownerId, int limit) {
@@ -165,5 +199,15 @@ public class ConversationRepository {
                         rs.getString("meta"),
                         rs.getTimestamp("created_at").toInstant().toString()),
                 conversationId, ownerId, limit));
+    }
+
+    public Optional<String> lessonExplanation(UUID ownerId, UUID conversationId, UUID termId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
+                select content from app.conversation_messages
+                where owner_id = ? and conversation_id = ? and role = 'agent'
+                  and meta->>'lessonTermId' = ?
+                order by created_at desc, id desc limit 1
+                """, (rs, row) -> rs.getString(1), ownerId, conversationId, termId.toString())
+                .stream().findFirst());
     }
 }

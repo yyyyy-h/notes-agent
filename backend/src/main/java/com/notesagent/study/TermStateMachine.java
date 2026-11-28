@@ -34,13 +34,15 @@ public class TermStateMachine {
     private final RecitationRepository recitations;
     private final JudgementPort judge;
     private final StepRepository steps;
+    private final StudyWorkflowClient workflow;
 
     public TermStateMachine(TermStateRepository states, RecitationRepository recitations,
-                            JudgementPort judge, StepRepository steps) {
+                            JudgementPort judge, StepRepository steps, StudyWorkflowClient workflow) {
         this.states = states;
         this.recitations = recitations;
         this.judge = judge;
         this.steps = steps;
+        this.workflow = workflow;
     }
 
     public Map<String, Object> explain(UUID termId) {
@@ -64,6 +66,7 @@ public class TermStateMachine {
     /** 提交复述：走三段判定的第二段（LLM），第三段（用户确认）是独立动作。 */
     public Map<String, Object> submitRestatement(UUID termId, String text, String idempotencyKey,
                                                  UUID sessionId) {
+        if (workflow.enabled()) return workflow.restate(termId, sessionId, text, idempotencyKey);
         UUID ownerId = TenantContext.require();
         String current = states.status(ownerId, termId)
                 .orElseThrow(() -> new ApiException(404, "TERM_NOT_FOUND", "术语不存在"));
@@ -108,6 +111,7 @@ public class TermStateMachine {
 
     /** 用户确认：必须已有一份 LLM 判定为 pass，且当前处于 judging。 */
     public Map<String, Object> confirm(UUID termId, UUID recitationId) {
+        if (workflow.enabled()) return workflow.confirm(termId, recitationId);
         UUID ownerId = TenantContext.require();
 
         if (!recitations.recitationExists(ownerId, termId, recitationId)) {
@@ -140,6 +144,7 @@ public class TermStateMachine {
 
     /** 阻塞后重试：回到"已解释"，可重新提交复述。 */
     public Map<String, Object> retryBlocked(UUID termId) {
+        if (workflow.enabled()) return workflow.change(termId, "retry", null, null);
         UUID ownerId = TenantContext.require();
         if (!states.transition(ownerId, termId, "blocked", "explained")) {
             throw new ApiException(409, "INVALID_TRANSITION", "只有判定阻塞的术语可以重试");
@@ -149,6 +154,7 @@ public class TermStateMachine {
 
     /** 显式放弃：必须带理由。系统永不自动降级（M13）。 */
     public Map<String, Object> abandon(UUID termId, String reason) {
+        if (workflow.enabled()) return workflow.change(termId, "abandon", null, reason);
         UUID ownerId = TenantContext.require();
         if (reason == null || reason.isBlank()) {
             throw new ApiException(400, "REASON_REQUIRED", "放弃必须填写理由");
@@ -165,6 +171,7 @@ public class TermStateMachine {
      * **默认禁用**：只有会话打开了 {@code back_edge_enabled} 才允许（D8/M4）。
      */
     public Map<String, Object> relearn(UUID termId, SessionRepository.SessionRow session) {
+        if (workflow.enabled()) return workflow.change(termId, "relearn", session == null ? null : session.id(), null);
         UUID ownerId = TenantContext.require();
         if (session == null || !session.backEdgeEnabled()) {
             throw new ApiException(409, "BACKEDGE_DISABLED",
@@ -216,6 +223,7 @@ public class TermStateMachine {
      * 已确认的术语不能再次自认（幂等）。
      */
     public Map<String, Object> selfConfirm(UUID termId) {
+        if (workflow.enabled()) return workflow.change(termId, "self-confirm", null, null);
         UUID ownerId = TenantContext.require();
         String current = states.status(ownerId, termId)
                 .orElseThrow(() -> new ApiException(404, "TERM_NOT_FOUND", "术语不存在"));

@@ -72,4 +72,13 @@ public class EdgeRepository {
                 Long.class, ownerId, layer));
         return n == null ? 0 : n;
     }
+
+    public List<EdgeRow> between(UUID ownerId, UUID first, UUID second) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
+                select id, layer, type_code, from_term_id, to_term_id from app.edges
+                where owner_id = ? and status = 'active'
+                  and ((from_term_id = ? and to_term_id = ?) or (from_term_id = ? and to_term_id = ?))
+                order by layer, type_code, from_term_id limit 6
+                """, MAPPER, ownerId, first, second, second, first));
+    }
 }

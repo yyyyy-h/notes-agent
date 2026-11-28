@@ -6,11 +6,11 @@ from pathlib import Path
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
 
-PROPOSER_VERSION = "proposer-system-v2"
+PROPOSER_VERSION = "proposer-system-v6"
 JUDGE_VERSION = "judge-system-v1"
 RUBRIC_VERSION = "judge-rubric-v2"
-PLAN_VERSION = "plan-system-v3"
-ASK_VERSION = "ask-system-v2"
+PLAN_VERSION = "plan-system-v4"
+ASK_VERSION = "ask-system-v7"
 AUDIT_VERSION = "audit-system-v1"
 NOTE_VERSION = "note-system-v1"
 

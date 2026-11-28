@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -39,6 +40,21 @@ class AskTest {
         int calls = 0;
 
         String lastMode = null;
+        Context lastContext;
+        Answer afterLookup;
+        boolean failLookup;
+
+        @Override
+        public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
+                          String mode, Context context) {
+            lastContext = context;
+            if (context.prerequisite() != null && (afterLookup != null || failLookup)) {
+                calls++;
+                if (failLookup) throw new com.notesagent.api.ApiException(503, "TEST_FAILURE", "模拟超时");
+                return afterLookup;
+            }
+            return ask(ownerId, termName, question, remainingBudget, mode);
+        }
 
         @Override
         public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
@@ -119,6 +135,98 @@ class AskTest {
         assertThat(objectMapper.readTree(r.getResponse().getContentAsString())
                 .get("status").asText()).isEqualTo("explained");
         assertThat(stub.calls).isGreaterThan(before);
+    }
+
+    @Test
+    void explainsFollowUpsWithOwnedConversationContext() throws Exception {
+        String token = login();
+        String term = explainedTerm(token, "上下文测试");
+        MvcResult created = mvc.perform(post("/api/conversations").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content("{}")).andExpect(status().isOk()).andReturn();
+        String conversation = objectMapper.readTree(created.getResponse().getContentAsString()).path("id").asText();
+        var session = mvc.perform(post("/api/sessions").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content("""
+                        {"targetTermId":"%s"}
+                        """.formatted(term))).andExpect(status().isOk()).andReturn();
+        String sessionId = objectMapper.readTree(session.getResponse().getContentAsString()).path("sessionId").asText();
+        var plan = mvc.perform(post("/api/conversations/" + conversation + "/messages")
+                .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON).content("""
+                        {"role":"plan","content":"测试路径","meta":{"state":"pending","plan":{"goal":"计数器",
+                         "nodes":[{"name":"上下文测试","why":"先理解比较","focus":"失败后重读","nextUse":"重试循环"}]}}}
+                        """)).andExpect(status().isOk()).andReturn();
+        String messageId = objectMapper.readTree(plan.getResponse().getContentAsString()).path("id").asText();
+        mvc.perform(patch("/api/conversations/" + conversation + "/messages/" + messageId + "/plan-state")
+                .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                .content("""
+                        {"sessionId":"%s"}
+                        """.formatted(sessionId))).andExpect(status().isNoContent());
+        mvc.perform(post("/api/conversations/" + conversation + "/messages").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content("""
+                        {"role":"agent","content":"先比较预期值","meta":{"lessonTermId":"%s"}}
+                        """.formatted(term)))
+                .andExpect(status().isOk());
+        String request = """
+                {"question":"为什么这样做？","conversationId":"%s"}
+                """.formatted(conversation);
+        mvc.perform(post("/api/terms/" + term + "/ask").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content(request)).andExpect(status().isOk());
+        assertThat(stub.lastContext.explanation()).isEqualTo("先比较预期值");
+        assertThat(stub.lastContext.teachingTask()).isEqualTo(
+                new com.notesagent.study.TeachingTask("计数器", "先理解比较", "失败后重读", "重试循环"));
+        assertThat(stub.lastContext.history()).containsExactly(new AnswerPort.Turn("agent", "先比较预期值"));
+
+        String otherToken = login();
+        String otherTerm = explainedTerm(otherToken, "另一个账号的术语");
+        int before = stub.calls;
+        mvc.perform(post("/api/terms/" + otherTerm + "/ask").header("Authorization", "Bearer " + otherToken)
+                .contentType(APPLICATION_JSON).content(request)).andExpect(status().isNotFound());
+        assertThat(stub.calls).isEqualTo(before);
+    }
+
+    @Test
+    void resolvesOnePrerequisiteAndReturnsToTheOriginalQuestion() throws Exception {
+        String token = login();
+        String term = explainedTerm(token, "CAS");
+        explainedTerm(token, "原子性");
+        var original = stub.next;
+        stub.next = new AnswerPort.Answer("可直接回答的版本", List.of("未采纳的术语"), "原子性");
+        stub.afterLookup = new AnswerPort.Answer("补清原子性后回到机制图第二步。", List.of(), "另一个前置");
+        int before = stub.calls;
+        try {
+            mvc.perform(post("/api/terms/" + term + "/ask").header("Authorization", "Bearer " + token)
+                            .contentType(APPLICATION_JSON).content("""
+                                    {"question":"机制图第二步里，原子性是怎么保证的？"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.expandedPrerequisite").value("原子性"))
+                    .andExpect(jsonPath("$.answer").value("补清原子性后回到机制图第二步。"))
+                    .andExpect(jsonPath("$.newTerms").isEmpty());
+            assertThat(stub.calls - before).isEqualTo(2);
+            assertThat(stub.lastContext.prerequisite().name()).isEqualTo("原子性");
+            assertThat(stub.lastContext.prerequisite().status()).isEqualTo("explained");
+        } finally {
+            stub.next = original;
+            stub.afterLookup = null;
+        }
+    }
+
+    @Test
+    void failedPrerequisiteFollowupUsesTheDirectAnswer() throws Exception {
+        String token = login();
+        String term = explainedTerm(token, "重试");
+        var original = stub.next;
+        stub.next = new AnswerPort.Answer("先直接说明如何重试。", List.of(), "幂等");
+        stub.failLookup = true;
+        try {
+            mvc.perform(post("/api/terms/" + term + "/ask").header("Authorization", "Bearer " + token)
+                            .contentType(APPLICATION_JSON).content("{\"question\":\"为什么可以重试？\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.answer").value("先直接说明如何重试。"))
+                    .andExpect(jsonPath("$.expandedPrerequisite").doesNotExist());
+        } finally {
+            stub.next = original;
+            stub.failLookup = false;
+        }
     }
 
     @Test

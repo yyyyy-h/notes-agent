@@ -32,17 +32,21 @@ public class SessionService {
     private final TermRepository terms;
     private final EdgeRepository edges;
     private final RecitationRepository recitations;
+    private final StudyWorkflowClient workflow;
 
     public SessionService(SessionRepository sessions, TermStateRepository states,
-                          TermRepository terms, EdgeRepository edges, RecitationRepository recitations) {
+                          TermRepository terms, EdgeRepository edges, RecitationRepository recitations,
+                          StudyWorkflowClient workflow) {
         this.sessions = sessions;
         this.states = states;
         this.terms = terms;
         this.edges = edges;
         this.recitations = recitations;
+        this.workflow = workflow;
     }
 
     public Map<String, Object> start(UUID targetTermId) {
+        if (workflow.enabled()) return workflow.start(targetTermId);
         UUID ownerId = TenantContext.require();
         terms.findById(ownerId, targetTermId)
                 .orElseThrow(() -> new ApiException(404, "TERM_NOT_FOUND", "目标术语不存在"));
@@ -62,6 +66,7 @@ public class SessionService {
     }
 
     public Map<String, Object> get(UUID sessionId) {
+        if (workflow.enabled()) return workflow.get(sessionId);
         UUID ownerId = TenantContext.require();
         return view(ownerId, sessions.find(ownerId, sessionId)
                 .orElseThrow(() -> new ApiException(404, "SESSION_NOT_FOUND", "会话不存在")));
@@ -69,6 +74,7 @@ public class SessionService {
 
     /** 推进到下一个术语。当前术语未确认 → 409 STALL_NOT_CONFIRMED。 */
     public Map<String, Object> next(UUID sessionId) {
+        if (workflow.enabled()) return workflow.next(sessionId);
         UUID ownerId = TenantContext.require();
         SessionRepository.SessionRow session = sessions.find(ownerId, sessionId)
                 .orElseThrow(() -> new ApiException(404, "SESSION_NOT_FOUND", "会话不存在"));

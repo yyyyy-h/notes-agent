@@ -9,7 +9,7 @@ import {
   getConversation,
   getSimilar,
   lookupTerm,
-  resolveTerm,
+  respondToDialogue,
   mergeTerm,
   listMessages,
   updatePlanState,
@@ -24,21 +24,24 @@ import {
   selfConfirm,
   startSession,
   teachStream,
+  readTeachingDiagram,
   type NoteReference,
   type NoteSource,
   type Plan,
   type Session,
   type SimilarTerm,
   type StoredMessage,
+  type TeachingDiagram,
   type Term,
 } from '../api/client';
 import Markdown from '../components/Markdown';
 import PlanGraph from '../components/PlanGraph';
 
 type Msg =
-  | { id: number; kind: 'agent'; text: string; meta?: string; streaming?: boolean; references?: NoteReference[] }
+  | { id: number; kind: 'agent'; text: string; meta?: string; references?: NoteReference[];
+      diagram?: TeachingDiagram; lessonTermId?: string; revealedSteps?: number }
   | { id: number; kind: 'user'; text: string }
-  | { id: number; kind: 'system'; text: string; tone?: 'ok' | 'warn' }
+  | { id: number; kind: 'system'; text: string; tone?: 'ok' | 'warn'; pending?: boolean }
   | {
       id: number;
       kind: 'note';
@@ -69,7 +72,7 @@ type Msg =
       messageId?: string;
     };
 
-type Intent = 'new_goal' | 'deep' | 'question' | 'restatement';
+type Intent = 'new_goal' | 'deep' | 'question' | 'restatement' | 'note';
 
 /**
  * 意图分类（确定性规则）。
@@ -77,8 +80,22 @@ type Intent = 'new_goal' | 'deep' | 'question' | 'restatement';
  * <p>关键：**"学完了"不等于"不能再问"**。之前的实现把 finished 之后的一切输入都当成
  * 新目标去规划路径，导致"对 LightRAG 做一下展开"被当成新知识点——这就是它"不理人"的原因。
  */
-function classify(text: string): Intent {
-  if (/^(我想学|我想了解|学一下|学习一下|教我|帮我讲|讲讲)\s*/.test(text)) {
+function classify(text: string, hasLearningContext: boolean): Intent {
+  if (/^问[：:]/.test(text)) return 'question';
+  if (/^复述[：:]/.test(text)) return 'restatement';
+  const request = text.replace(/^(?:(?:请|麻烦|可以|能不能|能否|可不可以|帮我|给我)\s*)+/, '')
+    .replace(/(?:吧|吗|一下)?[。.!！?？]*$/, '');
+  if (/^把.+?(?:整理|总结|记|写|存)(?:成|为|到|进|入)?(?:一份|一篇)?笔记$/.test(request)
+      || /^(?:整理|总结|记|写|做)(?:一下|一份|一篇|成|个)?笔记(?:草稿)?$/.test(request)) {
+    return 'note';
+  }
+  if (hasLearningContext && (
+    /^(?:第\s*[一二三四五六七八九十\d]+\s*步|这一步|那一步|机制图)[。.!！?？]*$/.test(text)
+    || /^(?:帮我讲|讲讲|我想了解|我想问|解释|说说).*(?:第\s*[一二三四五六七八九十\d]+\s*步|这一步|那一步|刚才这段|机制图)/.test(text)
+  )) {
+    return 'question';
+  }
+  if (/^(我想学(?!习?(?:怎么|如何))|学一下|学习一下|教我)\s*/.test(text)) {
     return 'new_goal';
   }
   if (/(展开|细讲|详细讲|深入|多说一点|展开讲|多讲讲)/.test(text)) {
@@ -90,6 +107,10 @@ function classify(text: string): Intent {
   if (/(什么|为什么|怎么|如何|是不是|能不能|可不可以|哪些|哪种|多少|区别|是什么意思|啥|呢|吗)/.test(text)) {
     return 'question';
   }
+  if (/(?:没|没太|不太|有点没)(?:懂|理解|明白|(?:听|看)(?:懂|明白)|跟上|想通)|不懂|卡在|卡住|有点困惑/.test(text)) {
+    return 'question';
+  }
+  if (/^(帮我讲|讲讲|我想了解)\s*/.test(text)) return 'question';
   return 'restatement';
 }
 
@@ -201,6 +222,8 @@ export default function ChatView({
               text: row.content,
               meta: typeof meta?.meta === 'string' ? meta.meta : undefined,
               references: Array.isArray(meta?.references) ? meta.references as NoteReference[] : undefined,
+              diagram: readTeachingDiagram(meta?.diagram),
+              lessonTermId: typeof meta?.lessonTermId === 'string' ? meta.lessonTermId : undefined,
             });
           } else if (row.role === 'system') {
             restored.push({
@@ -221,7 +244,7 @@ export default function ChatView({
             });
           }
         }
-        seq.current = n;
+        seq.current = Math.max(seq.current, n);
         setMsgs(restored);
 
         if (detail?.currentSessionId) {
@@ -243,7 +266,7 @@ export default function ChatView({
     (kind: 'agent' | 'user' | 'system', text: string, tone?: 'ok' | 'warn') => {
       const id = nextId();
       setMsgs((prev) => [...prev, { id, kind, text, tone } as Msg]);
-      persist(kind === 'user' ? 'you' : kind, text, tone === undefined ? undefined : { tone });
+      return persist(kind === 'user' ? 'you' : kind, text, tone === undefined ? undefined : { tone });
     },
     [nextId, persist],
   );
@@ -282,92 +305,99 @@ export default function ChatView({
 
   const status = session?.currentTermStatus ?? term?.status ?? 'idle';
 
-  /**
-   * 流式讲解：草稿流完、内核校验通过才转正。
-   *
-   * <p>草稿气泡**延迟到第一个增量才创建**：否则会先闪一个空气泡，
-   * 再叠上全局"思考中"指示器，看起来像两个对话框。
-   */
+  /** 只逐步展示已提交的讲解。 */
   async function doTeach(termId: string) {
-    let draftId: number | null = null;
-    let acc = '';
+    const id = nextId();
+    setMsgs((prev) => [...prev, { id, kind: 'system', text: '正在准备讲解…', pending: true }]);
     let settled = false;
     let savedExplanation: Promise<void> | undefined;
+    let displayedExplanation: Promise<void> | undefined;
 
-    const ensureDraft = (): number => {
-      if (draftId === null) {
-        draftId = nextId();
-        const id = draftId;
-        setMsgs((prev) => [...prev, { id, kind: 'agent', text: '', streaming: true } as Msg]);
+    function replaceProgress(message: Msg) {
+      patch(id, (current) => current.kind === 'system' && current.pending ? message : current);
+    }
+
+    function showFailure(text: string) {
+      settled = true;
+      replaceProgress({ id, kind: 'system', text, tone: 'warn' });
+      void persist('system', text, { tone: 'warn' });
+    }
+
+    async function showPublished(message: Extract<Msg, { kind: 'agent' }>) {
+      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      const diagram = message.diagram;
+      if (reduceMotion) {
+        replaceProgress(message);
+        return;
       }
-      return draftId;
-    };
-
-    let retried = false;
-
-    await teachStream(termId, {
-      onRetry: (_attempt, reason) => {
-        retried = true;
-        if (draftId !== null) {
-          const id = draftId;
-          setMsgs((prev) => prev.filter((m) => m.id !== id));
-          draftId = null;
-          acc = '';
+      const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 160));
+      if (diagram !== undefined) {
+        replaceProgress({ ...message, revealedSteps: 0 });
+        for (let count = 1; count <= diagram.mechanismSteps.length; count++) {
+          await pause();
+          patch(id, () => ({ ...message, revealedSteps: count }));
         }
-        say('system', `讲解被规则拦下（${reason.split('：')[0]}），正在重写…`, 'warn');
-      },
-      onDelta: (delta) => {
-        acc += delta;
-        const id = ensureDraft();
-        patch(id, (m) => (m.kind === 'agent' ? { ...m, text: acc } : m));
-      },
-      onDone: (result) => {
-        settled = true;
-        const meta =
-          result.newTerms.length > 0
+      } else {
+        const paragraphs = /^(?: {0,3})(?:```|~~~)/m.test(message.text)
+          ? [message.text] : message.text.split(/\n\s*\n/);
+        if (paragraphs.length < 2) {
+          replaceProgress(message);
+          return;
+        }
+        const step = Math.ceil(paragraphs.length / 6);
+        replaceProgress({ ...message, text: paragraphs.slice(0, step).join('\n\n'), revealedSteps: 0 });
+        for (let count = step * 2; count < paragraphs.length; count += step) {
+          await pause();
+          patch(id, () => ({ ...message, text: paragraphs.slice(0, count).join('\n\n'), revealedSteps: 0 }));
+        }
+      }
+      await pause();
+      patch(id, () => message);
+    }
+
+    try {
+      await teachStream(termId, {
+        onRetry: () => {
+          if (!settled) replaceProgress({ id, kind: 'system', text: '正在调整讲解…', pending: true });
+        },
+        onDone: (result) => {
+          if (settled) return;
+          settled = true;
+          const meta = result.newTerms.length > 0
             ? `本段引入新术语：${result.newTerms.join('、')}（已入队）`
             : undefined;
-        const references = result.materialReferences;
-        const completed: Msg = {
-          id: draftId ?? nextId(), kind: 'agent', text: result.explanation, meta, references,
-        };
-        if (draftId === null) {
-          setMsgs((prev) => [...prev, completed]);
-        } else {
-          patch(draftId, () => completed);
-        }
-        savedExplanation = persist('agent', result.explanation, { meta, references });
-        void suggestMerges(result.newTerms, result.newTermIds ?? [], termId);
-        void draftNote(termId);
-        if (retried) {
-          say('system', '（已按规则重写后通过）');
-        }
-        if (result.materialReferences === undefined && (result.materials ?? []).length > 0) {
-          say('system', `参考了你的笔记：${(result.materials as string[]).join('、')}`, 'ok');
-        }
-      },
-      onAudit: (suspected) => {
-        const id = nextId();
-        setMsgs((prev) => [...prev, { id, kind: 'audit', items: suspected } as Msg]);
-      },
-      onError: (code, message) => {
-        settled = true;
-        if (draftId !== null) {
-          const id = draftId;
-          setMsgs((prev) => prev.filter((m) => m.id !== id));
-        }
-        say('system', `Agent 讲解被内核拦下了（${code}）：${message}`, 'warn');
-      },
-    }, noteSource === null ? undefined : conversationId ?? undefined);
-    await savedExplanation;
-
-    if (!settled) {
-      if (draftId !== null) {
-        const id = draftId;
-        setMsgs((prev) => prev.filter((m) => m.id !== id));
-      }
-      say('system', '讲解流意外中断，请重试。', 'warn');
+          const references = result.materialReferences;
+          const diagram = result.diagram;
+          const lessonTermId = termId;
+          displayedExplanation = showPublished({
+            id, kind: 'agent', text: result.explanation, meta, references, diagram, lessonTermId,
+          });
+          savedExplanation = persist('agent', result.explanation, { meta, references, diagram, lessonTermId });
+          void suggestMerges(result.newTerms, result.newTermIds ?? [], termId);
+          if (references === undefined && (result.materials ?? []).length > 0) {
+            say('system', `参考了你的笔记：${result.materials?.join('、')}`, 'ok');
+          }
+        },
+        onAudit: (suspected) => {
+          const auditId = nextId();
+          setMsgs((prev) => [...prev, { id: auditId, kind: 'audit', items: suspected }]);
+        },
+        onError: (code, _message, reason) => {
+          if (settled) return;
+          if (reason === 'TERM_UNDEFINED_USED') {
+            showFailure('这次讲解反复用了路径中还没讲过的术语。输入「讲」可重试当前节点。');
+          } else if (code === 'AGENT_TEACH_UNAVAILABLE') {
+            showFailure('教学服务暂时不可用。输入「讲」可重试当前节点。');
+          } else {
+            showFailure('这次没能生成通过检查的讲解，请重试。');
+          }
+        },
+      }, conversationId ?? undefined);
+    } catch {
+      if (!settled) showFailure('讲解连接中断，请重试。');
     }
+    if (!settled) showFailure('讲解连接中断，请重试。');
+    await Promise.all([savedExplanation, displayedExplanation]);
   }
 
   /**
@@ -402,7 +432,7 @@ export default function ChatView({
     setMsgs((prev) => [...prev, { id, kind: 'suggest', items: found, resolved: false }]);
   }
 
-  /** 讲解结束后生成笔记草稿（Agent 写，你决定要不要）。 */
+  /** 根据用户在对话里的请求生成笔记草稿。 */
   async function draftNote(termId: string) {
     try {
       const draft = await createNoteDraft(termId);
@@ -411,8 +441,8 @@ export default function ChatView({
         id, kind: 'note', noteId: draft.noteId, title: draft.title, body: draft.body,
         concepts: draft.concepts, relations: draft.relations, state: 'pending',
       } as Msg]);
-    } catch {
-      // 没有笔记不影响学习
+    } catch (cause) {
+      say('system', `笔记草稿生成失败：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
     }
   }
 
@@ -561,15 +591,18 @@ export default function ChatView({
 
   /** 追问或展开：不推进状态，用 mode 区分深浅。 */
   async function askAbout(termId: string, text: string, mode: 'brief' | 'deep') {
-    const result = await ask(termId, stripPrefix(text), mode);
+    const result = await ask(termId, stripPrefix(text), mode, conversationId ?? undefined);
     const id = nextId();
-    setMsgs((prev) => [...prev, {
-      id, kind: 'agent', text: result.answer, references: result.materialReferences,
-      meta: result.newTerms.length > 0
+    const meta = [
+      result.expandedPrerequisite ? `补充前置 · ${result.expandedPrerequisite}` : undefined,
+      result.newTerms.length > 0
         ? `答疑引入新术语：${result.newTerms.join('、')}（已入队）`
-        : (mode === 'deep' ? '展开 · 不影响学习进度' : '答疑 · 不影响学习进度'),
+        : (!result.expandedPrerequisite ? (mode === 'deep' ? '展开 · 不影响学习进度' : '答疑 · 不影响学习进度') : undefined),
+    ].filter(Boolean).join(' · ');
+    setMsgs((prev) => [...prev, {
+      id, kind: 'agent', text: result.answer, references: result.materialReferences, meta,
     } as Msg]);
-    persist('agent', result.answer, { meta: '答疑', references: result.materialReferences });
+    await persist('agent', result.answer, { meta, references: result.materialReferences });
     if (result.materialReferences === undefined && (result.materials ?? []).length > 0) {
       say('system', `参考了你的笔记：${(result.materials as string[]).join('、')}`, 'ok');
     }
@@ -581,29 +614,48 @@ export default function ChatView({
       return;
     }
     setInput('');
-    say('user', text);
+    const savedUserTurn = say('user', text);
     setBusy(true);
     try {
-      const intent = classify(text);
-      const contextTerm = session?.currentTermId ?? lastTermRef.current ?? undefined;
-
-      if (intent !== 'new_goal' && contextTerm === undefined) {
-        // 没有活动会话（例如刷新后）：先从这句话里认出已有术语
-        const found = await resolveTerm(text);
-        if (found !== null) {
-          lastTermRef.current = found.termId;
-          await askAbout(found.termId, text, intent === 'deep' ? 'deep' : 'brief');
-          return;
+      let recentLessonTerm: string | undefined;
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const message = msgs[i];
+        if (message.kind === 'agent' && message.lessonTermId !== undefined) {
+          recentLessonTerm = message.lessonTermId;
+          break;
         }
       }
+      const contextTerm = session?.currentTermId ?? lastTermRef.current ?? recentLessonTerm;
+      const intent = classify(text, contextTerm !== undefined);
 
-      if (intent === 'new_goal' || contextTerm === undefined) {
+      if (intent === 'note') {
+        const currentUnexplained = status === 'queued' || status === 'unknown';
+        const source = currentUnexplained || /刚才|上一/.test(text)
+          ? recentLessonTerm ?? (currentUnexplained ? undefined : contextTerm)
+          : contextTerm;
+        if (source === undefined) {
+          say('system', '这段对话还没有可以整理的讲解。学完一个节点后，可以说「帮我把刚才的讲解整理成笔记」。');
+        } else {
+          await draftNote(source);
+        }
+        return;
+      }
+
+      if (intent === 'new_goal') {
         await askPlan(text);
+      } else if (session === null || session.status !== 'active' || session.currentTermId === undefined
+          || (finished && status === 'confirmed') || contextTerm === undefined) {
+        await savedUserTurn;
+        const result = await respondToDialogue(text, conversationId ?? undefined);
+        if (result.action === 'study') {
+          await askPlan(result.goal);
+        } else {
+          const id = nextId();
+          setMsgs((prev) => [...prev, { id, kind: 'agent', text: result.answer }]);
+          if (conversationId !== null) onConversationTouched();
+        }
       } else if (intent === 'deep' || intent === 'question') {
         await askAbout(contextTerm, text, intent === 'deep' ? 'deep' : 'brief');
-      } else if (session === null) {
-        // 没有活动会话（例如刷新后）：能问到就把话问出去，不要沉默
-        await askAbout(contextTerm, text, 'brief');
       } else if (status === 'queued') {
         if (session.currentTermId !== undefined) {
           await doTeach(session.currentTermId);
@@ -660,9 +712,9 @@ export default function ChatView({
 
   const placeholder =
     finished || session === null
-      ? '说一个想学的知识点，例如「我想学线程」'
+      ? '直接提问，或说「我想学线程」'
       : status === 'explained'
-        ? '复述一遍，或用「问：」提问'
+        ? '直接提问、复述，或说「帮我记笔记」'
         : status === 'judging'
           ? '输入「会了」确认掌握'
           : status === 'confirmed'
@@ -817,6 +869,8 @@ export default function ChatView({
                           <span className="plan-index">{i + 1}</span>
                           <strong>{name}</strong>
                           {node?.why ? <span className="plan-why">{node.why}</span> : null}
+                          {node?.focus ? <span className="plan-why">重点 · {node.focus}</span> : null}
+                          {node?.nextUse ? <span className="plan-why">后续用途 · {node.nextUse}</span> : null}
                         </li>
                       );
                     })}
@@ -863,13 +917,31 @@ export default function ChatView({
               )}
               <div className={`msg-body ${m.kind === 'system' && m.tone !== undefined ? `tone-${m.tone}` : ''}`}>
                 {m.kind === 'system' ? (
-                  <div className="msg-system">{m.text}</div>
+                  <div className="msg-system" role={m.pending ? 'status' : undefined}>{m.text}</div>
                 ) : m.kind === 'agent' ? (
-                  <Markdown text={m.text} />
+                  m.diagram ? (
+                    <>
+                      <section className="teaching-diagram" aria-label="知识地图">
+                        <h3>知识地图</h3>
+                        <Markdown text={m.diagram.knowledgeMap} />
+                      </section>
+                      {m.revealedSteps !== 0 && <section className="teaching-diagram" aria-label="机制图">
+                        <h3>机制图</h3>
+                        <ol>
+                          {m.diagram.mechanismSteps.slice(0, m.revealedSteps ?? m.diagram.mechanismSteps.length).map((step) => (
+                            <li key={step.id} data-teaching-step={step.id}>
+                              <Markdown text={step.text} />
+                            </li>
+                          ))}
+                        </ol>
+                      </section>}
+                      {m.revealedSteps === undefined && <Markdown text={m.diagram.commentary} />}
+                    </>
+                  ) : <Markdown text={m.text} />
                 ) : (
                   m.text
                 )}
-                {m.kind === 'agent' && (m.references?.length ?? 0) > 0 && (
+                {m.kind === 'agent' && m.revealedSteps === undefined && (m.references?.length ?? 0) > 0 && (
                   <div className="msg-meta note-references">
                     <span>参考笔记</span>
                     {m.references?.map((ref) => (
@@ -879,15 +951,15 @@ export default function ChatView({
                     ))}
                   </div>
                 )}
-                {m.kind === 'agent' && m.streaming === true && <span className="caret" />}
-                {m.kind === 'agent' && m.meta !== undefined && (
+                {m.kind === 'agent' && m.revealedSteps === undefined && m.meta !== undefined && (
                   <div className="msg-meta">{m.meta}</div>
                 )}
               </div>
             </div>
           );
         })}
-        {busy && !msgs.some((m) => m.kind === 'agent' && m.streaming === true) && (
+        {busy && !msgs.some((m) => (m.kind === 'system' && m.pending)
+          || (m.kind === 'agent' && m.revealedSteps !== undefined)) && (
           <div className="msg msg-agent">
             <div className="avatar">A</div>
             <div className="msg-body typing">
@@ -916,16 +988,6 @@ export default function ChatView({
         {status === 'blocked' && (
           <button className="chip" disabled={busy} onClick={() => void doSelfConfirm()}>
             我确实懂了（自认掌握）
-          </button>
-        )}
-        {session !== null && (
-          <button className="chip" disabled={busy} onClick={() => setInput('问：')}>
-            问一个问题
-          </button>
-        )}
-        {(status === 'confirmed' || status === 'explained') && (
-          <button className="chip" disabled={busy} onClick={() => setInput('展开讲讲这个')}>
-            展开讲讲
           </button>
         )}
         {(status === 'queued' || status === 'explained') && (

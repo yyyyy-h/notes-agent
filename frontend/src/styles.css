@@ -645,19 +645,16 @@ button.ghost {
   flex-shrink: 0;
 }
 
-.caret {
-  display: inline-block;
-  width: 7px;
-  height: 1.05em;
-  margin-left: 2px;
-  vertical-align: text-bottom;
-  background: var(--accent);
-  opacity: 0.7;
-  animation: caret-blink 1s steps(1) infinite;
+.teaching-diagram {
+  margin-block: 0 1rem;
 }
 
-@keyframes caret-blink {
-  50% { opacity: 0; }
+.teaching-diagram h3 {
+  margin: 0 0 0.4rem;
+}
+
+.teaching-diagram li {
+  margin-block: 0.35rem;
 }
 
 /* ---------- 路径卡 ---------- */
@@ -1524,7 +1521,8 @@ button.ghost {
   display: flow-root;
   height: auto;
   --note-writing-room: clamp(112px, 18dvh, 172px);
-  min-height: max(clamp(280px, 55dvh, 560px), calc(var(--note-canvas-bottom, 0px) + var(--note-writing-room)));
+  min-height: max(clamp(280px, 55dvh, 560px), var(--note-edit-min-height, 0px),
+    calc(var(--note-canvas-bottom, 0px) + var(--note-writing-room)));
   max-height: none;
   padding-block-end: var(--note-writing-room);
   overflow: visible;
@@ -1620,11 +1618,12 @@ button.ghost {
 }
 
 .rich-content .node-noteTextBox {
+  --note-text-left: var(--note-text-preview-x, var(--note-text-x));
   position: absolute;
   top: var(--note-text-y);
-  left: var(--note-text-x);
-  width: min(var(--note-text-width), var(--note-text-fraction));
-  transform: translateX(calc(-1 * var(--note-text-x)));
+  left: var(--note-text-left);
+  width: min(var(--note-text-preview-width, var(--note-text-width)), 100%);
+  transform: translateX(calc(-1 * var(--note-text-left)));
 }
 
 .rich-content .node-noteTextBox.ProseMirror-selectednode {
@@ -1680,6 +1679,39 @@ button.ghost {
 }
 
 .note-text-box:is([data-active], :hover, :focus-within) :is(.note-text-box-move, .note-text-box-delete) {
+  opacity: 1;
+}
+
+.note-text-box-resize {
+  position: absolute;
+  inset: 19px -6px 0 auto;
+  width: 12px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: ew-resize;
+  touch-action: none;
+  opacity: 0;
+}
+
+.note-text-box-resize::after {
+  content: '';
+  width: 5px;
+  height: 14px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  background: var(--surface);
+}
+
+.note-text-box-resize:hover:not(:disabled) {
+  background: transparent;
+}
+
+.note-text-box:is([data-active], :hover, :focus-within) .note-text-box-resize,
+.node-noteTextBox[data-resizing] .note-text-box-resize {
   opacity: 1;
 }
 
@@ -2432,8 +2464,7 @@ button.ghost {
     scroll-behavior: auto;
   }
 
-  .typing span,
-  .caret {
+  .typing span {
     animation: none;
   }
 }

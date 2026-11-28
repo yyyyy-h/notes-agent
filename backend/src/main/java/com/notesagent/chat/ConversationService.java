@@ -3,6 +3,8 @@ package com.notesagent.chat;
 import com.notesagent.api.ApiException;
 import com.notesagent.notes.NoteService;
 import com.notesagent.study.SessionService;
+import com.notesagent.study.StudyWorkflowClient;
+import com.notesagent.study.TeachingSceneBridge;
 import com.notesagent.tenant.TenantContext;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,11 +24,16 @@ public class ConversationService {
 
     private final NoteService notes;
     private final SessionService sessions;
+    private final TeachingSceneBridge teaching;
+    private final StudyWorkflowClient workflow;
 
-    public ConversationService(ConversationRepository repo, NoteService notes, SessionService sessions) {
+    public ConversationService(ConversationRepository repo, NoteService notes, SessionService sessions,
+                               TeachingSceneBridge teaching, StudyWorkflowClient workflow) {
         this.repo = repo;
         this.notes = notes;
         this.sessions = sessions;
+        this.teaching = teaching;
+        this.workflow = workflow;
     }
 
     public Map<String, Object> create(String title, UUID noteId, String excerpt) {
@@ -85,12 +92,20 @@ public class ConversationService {
     }
 
     public void updatePlan(UUID conversationId, UUID messageId, String state, UUID sessionId) {
+        if (workflow.enabled() && "done".equals(state) && sessionId != null) {
+            workflow.adopt(conversationId, messageId, sessionId);
+            return;
+        }
         UUID ownerId = TenantContext.require();
         if (sessionId != null) {
             sessions.get(sessionId);
         }
         if (!repo.updatePlan(ownerId, conversationId, messageId, state, sessionId)) {
             throw new ApiException(409, "PLAN_NOT_PENDING", "路径已处理或已不存在，请刷新对话");
+        }
+        if ("done".equals(state) && sessionId != null) {
+            repo.acceptedPlanVersion(ownerId, conversationId, sessionId, messageId)
+                    .ifPresent(plan -> teaching.savePlan(ownerId, conversationId, plan));
         }
     }
 

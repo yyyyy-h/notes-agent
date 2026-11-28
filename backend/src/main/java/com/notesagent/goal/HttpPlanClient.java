@@ -56,7 +56,7 @@ public class HttpPlanClient implements PlanPort {
         body.put("locale", "zh-CN");
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", goal));
-        facts.put("anchors", existingTerms.stream()
+        facts.put("anchors", existingTerms.stream().limit(32)
                 .map(t -> Map.of("name", t.name(), "status", t.status())).toList());
         if (!materials.isEmpty()) {
             facts.put("materials", materials.stream()
@@ -85,7 +85,7 @@ public class HttpPlanClient implements PlanPort {
             List<Node> nodes = new ArrayList<>();
             payload.path("nodes").forEach(n -> nodes.add(new Node(
                     n.path("name").asText(), n.path("status").asText("unknown"),
-                    n.path("why").asText(null))));
+                    n.path("why").asText(null), n.path("focus").asText(null), n.path("nextUse").asText(null))));
 
             List<Edge> edges = new ArrayList<>();
             payload.path("edges").forEach(e -> edges.add(new Edge(

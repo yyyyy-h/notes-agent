@@ -19,7 +19,7 @@ import {
   canvasPosition, coordinateAttribute, fittedCanvasBounds, MAX_CANVAS_X, MAX_CANVAS_Y,
   NOTE_CANVAS_WIDTH, useCanvasHeight, useCanvasScale,
 } from '../lib/noteCanvas';
-import { NoteTextBox, TEXT_BOX_FRACTION, TEXT_BOX_WIDTH } from './NoteTextBox';
+import { NoteTextBox, TEXT_BOX_WIDTH } from './NoteTextBox';
 import { InkSurface, NoteInk } from './NoteInk';
 
 function hasCanvasItems(doc?: ProseMirrorNode) {
@@ -37,6 +37,16 @@ const IMAGE_ALIGNMENT = [
   { value: 'center', label: '居中' },
   { value: 'right', label: '右对齐' },
 ] as const;
+
+function clipboardImages(clipboard: DataTransfer | null): File[] {
+  if (!clipboard) return [];
+  const directImages = Array.from(clipboard.files ?? []).filter((file) => file.type.startsWith('image/'));
+  // 同一张截图可能同时存在于 files 和 items 中。
+  return directImages.length > 0 ? directImages : Array.from(clipboard.items ?? [])
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => file !== null);
+}
 
 function imageMove(point: ResolvedPos, direction: -1 | 1) {
   const index = point.index();
@@ -273,6 +283,7 @@ export default function RichEditor({
   const placingTextBox = canvasTool === 'text';
   const drawing = editable && canvasTool === 'pen';
   const canvasViewport = useRef<HTMLDivElement>(null);
+  const canvasPointer = useRef<{ x: number; y: number } | null>(null);
   const uploadRef = useRef(onUploadImage);
   const formatMenu = useRef<HTMLDetailsElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
@@ -299,23 +310,14 @@ export default function RichEditor({
         ? { class: 'rich-content', role: 'textbox', 'aria-label': '笔记正文', 'aria-multiline': 'true' }
         : { class: 'rich-content' },
       handlePaste: (view, event) => {
-        const clipboard = event.clipboardData;
-        if (clipboard === null || uploadRef.current === undefined) {
-          return false;
-        }
-        const directImages = Array.from(clipboard.files ?? []).filter((file) => file.type.startsWith('image/'));
-        // 剪贴板可能同时在 files 和 items 暴露同一张截图，任选一个来源。
-        const files = directImages.length > 0 ? directImages : Array.from(clipboard.items ?? [])
-          .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
-          .map((item) => item.getAsFile())
-          .filter((file): file is File => file !== null);
-        if (files.length === 0) {
-          return false;
-        }
+        if (uploadRef.current === undefined) return false;
+        const files = clipboardImages(event.clipboardData);
+        if (files.length === 0) return false;
         event.preventDefault();
         void (async () => {
           for (const file of files) {
             const url = await uploadRef.current?.(file);
+            if (view.isDestroyed) return;
             if (url != null) {
               view.dispatch(
                 view.state.tr.replaceSelectionWith(
@@ -366,6 +368,50 @@ export default function RichEditor({
   const freeLayout = drawing || active?.freeLayout === true;
   const canvasScale = useCanvasScale(canvasViewport, freeLayout);
 
+  useEffect(() => {
+    if (!editor || !editable) return;
+
+    function pasteOnCanvas(event: ClipboardEvent) {
+      const pointer = canvasPointer.current;
+      const upload = uploadRef.current;
+      if (!editor || editor.isDestroyed || !pointer || !upload || event.defaultPrevented) return;
+      const view = editor.view;
+      const canvas = view.dom.closest('.note-canvas-body');
+      const hovered = document.elementFromPoint(pointer.x, pointer.y);
+      if (!canvas?.contains(hovered) || hovered?.closest('input, textarea, button, [popover]')) return;
+      const files = clipboardImages(event.clipboardData);
+      if (files.length === 0) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      const bounds = fittedCanvasBounds(view.dom);
+      const availableWidth = (bounds.left + bounds.width - pointer.x) / bounds.width * 100;
+      const layoutWidth = Math.max(20, Math.min(50, Math.floor(availableWidth)));
+      const position = canvasPosition(bounds, pointer.x, pointer.y, bounds.width * layoutWidth / 100);
+
+      void (async () => {
+        let inserted = 0;
+        for (const file of files) {
+          const url = await upload(file);
+          if (view.isDestroyed) return;
+          if (url === null) continue;
+          const { tr, schema } = view.state;
+          const last = tr.doc.lastChild;
+          const trailing = last?.type.name === 'paragraph' && last.content.size === 0 ? last.nodeSize : 0;
+          const image = schema.nodes.image.create({
+            src: url, alt: '图片', layoutWidth,
+            freeX: position.x, freeY: Math.min(MAX_CANVAS_Y, position.y + inserted * 18),
+          });
+          view.dispatch(closeHistory(tr).insert(tr.doc.content.size - trailing, image));
+          inserted += 1;
+        }
+      })();
+    }
+
+    document.addEventListener('paste', pasteOnCanvas, true);
+    return () => document.removeEventListener('paste', pasteOnCanvas, true);
+  }, [editor, editable]);
+
   // 外部 value 变化（例如切换到另一篇笔记）时同步内容
   useEffect(() => {
     if (editor === null) {
@@ -392,19 +438,41 @@ export default function RichEditor({
     return <div className="rich-editor-loading muted">编辑器加载中…</div>;
   }
 
-  function placeTextBox(event: MouseEvent, onlyBlank: boolean) {
+  function isBlankCanvas(event: MouseEvent) {
+    const root = editor?.view.dom;
+    const target = event.target;
+    if (target === root) return true;
+    if (!(target instanceof Element)) return false;
+    const paragraph = target.closest('p');
+    if (!paragraph || paragraph.parentElement !== root) return false;
+    if (!paragraph.textContent?.trim()) return true;
+
+    const content = document.createRange();
+    content.selectNodeContents(paragraph);
+    // A paragraph takes up the full row even where there's no text to select.
+    return !Array.from(content.getClientRects()).some((rect) =>
+      event.clientX >= rect.left - 4 && event.clientX <= rect.right + 4
+      && event.clientY >= rect.top && event.clientY <= rect.bottom,
+    );
+  }
+
+  function placeTextBox(event: MouseEvent) {
     if (!editor || !editable) return;
     const { view } = editor;
     const target = event.target;
     if (!(target instanceof HTMLElement) || !view.dom.contains(target)) return;
-    if (onlyBlank && target !== view.dom && !(target.tagName === 'P'
-        && target.parentElement === view.dom && target.textContent?.trim() === '')) return;
 
     event.preventDefault();
     event.stopPropagation();
     const column = fittedCanvasBounds(view.dom);
-    const width = Math.min(TEXT_BOX_WIDTH, NOTE_CANVAS_WIDTH * TEXT_BOX_FRACTION) * column.scale;
+    const width = TEXT_BOX_WIDTH * column.scale;
     const position = canvasPosition(column, event.clientX, event.clientY, width);
+    const scrollPane = view.dom.closest('.main-pane-scroll');
+    if (!freeLayout && column.scale < 1 && scrollPane?.scrollTop) {
+      // Keep the current viewport filled when the first box makes the canvas scale down.
+      const visibleBottom = scrollPane.getBoundingClientRect().bottom - column.top;
+      view.dom.style.setProperty('--note-edit-min-height', `${Math.ceil(visibleBottom / column.scale)}px`);
+    }
     editor.commands.command(({ tr, dispatch }) => {
       const box = tr.doc.type.schema.nodes.noteTextBox.createAndFill(position);
       if (!box) return false;
@@ -415,7 +483,11 @@ export default function RichEditor({
       return true;
     });
     setCanvasTool(null);
-    view.focus();
+    const selection = view.state.selection;
+    // The React node view needs to mount before the browser can focus its text.
+    requestAnimationFrame(() => {
+      if (!view.isDestroyed && view.state.selection.eq(selection)) view.focus();
+    });
   }
 
   function saveStroke(points: string) {
@@ -444,11 +516,18 @@ export default function RichEditor({
   return (
     <div className={`rich-editor${editable ? '' : ' readonly'}${placingTextBox ? ' placing-note-text-box' : ''}`}
          onClickCapture={(event) => {
-           if (placingTextBox) placeTextBox(event, false);
+           if (placingTextBox) placeTextBox(event);
          }}
-         onDoubleClickCapture={(event) => placeTextBox(event, true)}
-         onPointerDownCapture={(event) => {
-           if (placingTextBox && event.target instanceof Node && editor.view.dom.contains(event.target)) {
+         onDoubleClickCapture={(event) => {
+           if (editable && isBlankCanvas(event)) placeTextBox(event);
+         }}
+         onMouseDownCapture={(event) => {
+           if (!editable || event.button !== 0) return;
+           const target = event.target;
+           const placing = placingTextBox && target instanceof Node && editor.view.dom.contains(target);
+           const emptyParagraph = target instanceof HTMLParagraphElement && !target.textContent?.trim();
+           const blank = !emptyParagraph && isBlankCanvas(event);
+           if (placing || blank) {
              event.preventDefault();
              event.stopPropagation();
            }
@@ -513,6 +592,10 @@ export default function RichEditor({
       )}
       <div className="rich-canvas-viewport" ref={canvasViewport}>
         <div className={freeLayout ? 'note-canvas-body fitted-note-canvas' : 'note-canvas-body'}
+             onMouseMove={editable ? (event) => {
+               canvasPointer.current = { x: event.clientX, y: event.clientY };
+             } : undefined}
+             onMouseLeave={() => { canvasPointer.current = null; }}
              style={freeLayout ? { width: NOTE_CANVAS_WIDTH, zoom: canvasScale } : undefined}>
           <EditorContent editor={editor} />
           {drawing && <InkSurface onStroke={saveStroke} />}

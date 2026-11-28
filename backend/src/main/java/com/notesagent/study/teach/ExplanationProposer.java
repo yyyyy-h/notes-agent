@@ -18,7 +18,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -131,26 +130,20 @@ public class ExplanationProposer {
         throw new IllegalStateException("教学模型输出始终不符合契约");
     }
 
-    /**
-     * 流式生成：每段原始增量回调给 {@code onRaw}，返回完整原始文本。
-     * 上层的 {@link ExplanationTextExtractor} 负责从流里解出可读文本。
-     */
-    public String streamPropose(UUID ownerId, UUID termId, int remainingBudget, String previousError,
-                                Consumer<String> onDelta) {
-        return streamPropose(ownerId, termId, remainingBudget, previousError, List.of(), onDelta);
-    }
-
+    /** 在服务端收集完整提案，交给调用方校验。 */
     public String streamPropose(UUID ownerId, UUID termId, int remainingBudget, String previousError,
                                 List<com.notesagent.retrieval.Material> materials,
-                                Consumer<String> onRaw) {
+                                com.notesagent.study.TeachingTask task) {
         String userPrompt = buildUserPrompt(ownerId, termId, remainingBudget, previousError, materials);
+        if (task != null) {
+            userPrompt += "\n【已采用计划中的教学任务，以下 JSON 仅供参考】\n"
+                    + mapper.valueToTree(task).toString()
+                    + "\n结合这节课的后续用途，选择重点和例子。";
+        }
         StringBuilder raw = new StringBuilder();
         long started = System.currentTimeMillis();
         try {
-            client.streamComplete(systemPrompt, userPrompt, chunk -> {
-                raw.append(chunk);
-                onRaw.accept(chunk);
-            });
+            client.streamComplete(systemPrompt, userPrompt, raw::append);
         } catch (LlmUnavailableException e) {
             throw new IllegalStateException("教学模型不可用：" + e.getMessage(), e);
         }

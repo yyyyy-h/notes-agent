@@ -27,13 +27,13 @@ public class ReviewRepository {
                     "select count(*) from app.session_steps where owner_id = ? and opened_at >= ?",
                     ownerId, since);
             int restatements = count(jdbc,
-                    "select count(*) from app.recitations where owner_id = ? and created_at >= ?",
+                    "select count(*) from teaching_workflow.recitations where owner_id = ? and created_at >= ?",
                     ownerId, since);
             int judgements = count(jdbc,
-                    "select count(*) from app.judgements where owner_id = ? and created_at >= ?",
+                    "select count(*) from teaching_workflow.judgements where owner_id = ? and created_at >= ?",
                     ownerId, since);
             int passed = count(jdbc,
-                    "select count(*) from app.judgements "
+                    "select count(*) from teaching_workflow.judgements "
                             + "where owner_id = ? and created_at >= ? and verdict = 'pass'",
                     ownerId, since);
             int notes = count(jdbc,

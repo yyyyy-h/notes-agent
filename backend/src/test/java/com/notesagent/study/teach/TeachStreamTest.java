@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -35,7 +36,7 @@ import org.springframework.test.web.servlet.MvcResult;
  * 流式讲解的重试路径（R33）。
  *
  * <p>验证：模型第一次用了未声明的已登记术语 → 内核拒绝 → 服务端**自动重写** →
- * 前端先收到 retry 事件（丢弃草稿），再收到新草稿与 done。
+ * 前端只收到重试进度及通过检查的正文。
  *
  * <p>这里直接调同步核心 {@code streamTeachCore}，避免 SSE 与虚拟线程带来的测试复杂度；
  * SSE 适配器只负责把事件转成 HTTP 帧。
@@ -146,12 +147,42 @@ class TeachStreamTest {
             TenantContext.clear();
         }
 
-        assertThat(events).contains("retry");
-        assertThat(events).contains("done");
-        assertThat(events).doesNotContain("error");
-        assertThat(events.indexOf("retry")).isGreaterThan(0);
-        assertThat(payloads.get(payloads.size() - 1)).contains("explained");
+        assertThat(events).containsExactly("retry", "done");
+        assertThat(payloads.getFirst()).doesNotContain("stream_leaked");
+        assertThat(payloads.getLast()).contains("explained", "It solves duplicate processing");
         assertThat(fakeLlm.calls - callsBefore).isEqualTo(2);
+    }
+
+    @Test
+    void usesKnownDeclarationAsAnAnchorWithoutRetry() throws Exception {
+        login();
+        String known = queuedTerm("上下文窗口");
+        mvc.perform(post("/api/terms/" + known + "/explain").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content("""
+                        {"text":"模型在一次请求中可以处理的上下文范围。","newTerms":[]}
+                        """)).andExpect(status().isOk());
+        mvc.perform(post("/api/terms/" + known + "/self-confirm").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        String target = queuedTerm("上下文管理");
+        fakeLlm.replies.add("""
+                {"explanation":"上下文管理会根据上下文窗口的容量，决定保留哪些消息。",
+                 "new_terms":[{"name":"上下文窗口"},{"name":"摘要压缩"}]}
+                """);
+        List<String> events = new ArrayList<>();
+        List<Map<String, Object>> payloads = new ArrayList<>();
+        TenantContext.set(ownerId);
+        try {
+            teachService.streamTeachCore(ownerId, UUID.fromString(target), (name, data) -> {
+                events.add(name);
+                payloads.add(data);
+            });
+        } finally {
+            TenantContext.clear();
+        }
+        assertThat(events).containsExactly("done");
+        assertThat(payloads.getFirst()).containsEntry("newTerms", List.of("摘要压缩"))
+                .containsEntry("newTermCount", 1);
+        assertThat(payloads.getFirst().get("explanation").toString()).contains("上下文窗口");
     }
 
     @Test
@@ -179,8 +210,8 @@ class TeachStreamTest {
             TenantContext.clear();
         }
 
-        assertThat(events).contains("error");
-        assertThat(events).doesNotContain("done");
+        assertThat(events).containsExactly("retry", "retry", "error");
+        assertThat(payloads).noneMatch(payload -> payload.contains("stream_leaked2"));
         assertThat(payloads.get(payloads.size() - 1)).contains("AGENT_TEACH_FAILED");
     }
 }

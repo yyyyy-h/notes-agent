@@ -129,7 +129,8 @@ class MigrationTest {
     void downThenUpDrill() throws Exception {
         int totalMigrations = queryInt("select count(*) from flyway_schema_history");
 
-        // 1) 回滚
+        // 1) 清理演练库里的教学 schema，再执行 V1 的回滚脚本。
+        execute("drop schema teaching_workflow cascade");
         executeSqlResource(ROLLBACK_V1);
         assertThat(queryInt("select count(*) from information_schema.schemata where schema_name = 'app'"))
                 .as("U1 执行后 app schema 应不存在")
@@ -146,6 +147,8 @@ class MigrationTest {
                 .isEqualTo(1);
         assertThat(queryInt("select count(*) from information_schema.tables "
                 + "where table_schema = 'app' and table_name = 'users'")).isEqualTo(1);
+        assertThat(queryInt("select count(*) from information_schema.tables "
+                + "where table_schema = 'teaching_workflow' and table_name = 'study_sessions'")).isEqualTo(1);
     }
 
     // ---------- helpers ----------

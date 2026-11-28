@@ -32,12 +32,27 @@ services:
       timeout: 3s
       retries: 12
 
+  teaching-init:
+    image: pgvector/pgvector:pg17
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-notes-dev-only}
+      TEACHING_DB_PASSWORD: ${TEACHING_DB_PASSWORD:-dev-only-teaching}
+    volumes:
+      - ./agent-service/db/provision.sql:/provision.sql:ro
+    command: ["psql", "-h", "db", "-U", "notes", "-d", "notes", "-f", "/provision.sql"]
+
   agent:
     build:
       context: .
       dockerfile: agent-service/Dockerfile
     container_name: notes-agent-agent
     restart: unless-stopped
+    depends_on:
+      teaching-init:
+        condition: service_completed_successfully
     environment:
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
@@ -45,6 +60,9 @@ services:
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.siliconflow.cn}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      TEACHING_DB_HOST: db
+      TEACHING_DB_PASSWORD: ${TEACHING_DB_PASSWORD:-dev-only-teaching}
+      TEACHING_SCENE_TOKEN: ${TEACHING_SCENE_TOKEN:-dev-only-teaching-bridge}
     healthcheck:
       test:
         ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/v1/health', timeout=2).status == 200 else 1)"]
@@ -78,6 +96,9 @@ services:
       AGENT_ENABLED: ${AGENT_ENABLED:-true}
       # 容器内用服务名访问思考层（不是 127.0.0.1）
       AGENT_BASE_URL: http://agent:8001
+      TEACHING_SCENE_ENABLED: ${TEACHING_SCENE_ENABLED:-true}
+      TEACHING_WORKFLOW_ENABLED: ${TEACHING_WORKFLOW_ENABLED:-true}
+      TEACHING_SCENE_TOKEN: ${TEACHING_SCENE_TOKEN:-dev-only-teaching-bridge}
       EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.siliconflow.cn}

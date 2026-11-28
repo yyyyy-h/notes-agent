@@ -70,14 +70,14 @@ public class StudyController {
         this.askService = askService;
     }
 
-    public record AskRequest(@NotBlank @Size(max = 2000) String question, String style) {
+    public record AskRequest(@NotBlank @Size(max = 2000) String question, String style, UUID conversationId) {
     }
 
     /** 追问：答疑不改变学习状态（随时可以问）。 */
     @PostMapping("/{id}/ask")
     public Map<String, Object> ask(@PathVariable UUID id,
                                    @Valid @RequestBody AskRequest request) {
-        return askService.ask(id, request.question(), request.style());
+        return askService.ask(id, request.question(), request.style(), request.conversationId());
     }
 
     /** 自认掌握：判定未通过时，用户宣布自己会了（证据标记为 self）。 */

@@ -2,6 +2,7 @@ package com.notesagent.api;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.chat.ConversationService;
+import com.notesagent.chat.DialogueService;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
@@ -36,14 +37,29 @@ public class ConversationController {
     public record StudyStateRequest(String sessionId, String recitationId) {
     }
 
+    public record DialogueRequest(UUID conversationId, @NotBlank @Size(max = 2000) String text) {
+    }
+
     public record RenameRequest(@NotBlank @Size(max = 40) String title) {
     }
 
     private final ConversationService conversations;
     private final ObjectMapper mapper = new ObjectMapper();
+    private final DialogueService dialogue;
 
-    public ConversationController(ConversationService conversations) {
+    public ConversationController(ConversationService conversations, DialogueService dialogue) {
         this.conversations = conversations;
+        this.dialogue = dialogue;
+    }
+
+    @PostMapping("/respond")
+    public Map<String, String> respond(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
+        return dialogue.respond(request.conversationId(), request.text());
+    }
+
+    @GetMapping("/respond/traces/{requestId}")
+    public com.fasterxml.jackson.databind.JsonNode dialogueTrace(@PathVariable UUID requestId) {
+        return dialogue.trace(requestId);
     }
 
     @GetMapping

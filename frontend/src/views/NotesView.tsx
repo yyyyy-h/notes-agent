@@ -85,7 +85,8 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
   } | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState(0);
+  const uploading = pendingUploads > 0;
   const showContent = selectedId !== null || editing !== null;
   const fullscreenEditing = editing !== null && fullscreen;
 
@@ -505,14 +506,14 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
                   </>
                 )}
                 onUploadImage={async (file) => {
-                  setUploading(true);
+                  setPendingUploads((count) => count + 1);
                   try {
                     return (await uploadNoteImage(file)).url;
                   } catch (cause) {
                     setError(cause instanceof Error ? cause.message : String(cause));
                     return null;
                   } finally {
-                    setUploading(false);
+                    setPendingUploads((count) => count - 1);
                   }
                 }}
               />

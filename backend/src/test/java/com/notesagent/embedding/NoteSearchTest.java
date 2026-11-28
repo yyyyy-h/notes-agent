@@ -143,6 +143,24 @@ class NoteSearchTest {
     }
 
     @Test
+    @DisplayName("只有标题、图片或空白的笔记可命中检索，但不会成为模型参考材料")
+    void blankSearchSnippetsDoNotBecomeMaterials() throws Exception {
+        login();
+        createNote("幂等图片", "<p><img src=\"/image.png\"></p>");
+        createNote("幂等留白", "<p>&nbsp;　</p>");
+        createNote("幂等正文", "<p>同一操作重复执行后结果相同</p>");
+
+        mvc.perform(get("/api/notes/search").param("q", "幂等").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(3));
+        try {
+            TenantContext.set(ownerId);
+            assertThat(materials.forQuery("幂等", 3)).extracting(Material::source).containsExactly("幂等正文");
+        } finally {
+            TenantContext.clear();
+        }
+    }
+
+    @Test
     @DisplayName("检索结果能变成材料（低相似度的被过滤掉）")
     void materialsAreBuiltFromHits() throws Exception {
         login();

@@ -1,16 +1,16 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 
 type Handler = [method: string, urlFragment: string, body: unknown, status?: number];
 
-/** 流式讲解的 SSE 响应（增量 → 完成）。 */
-const SSE_TEACH: string =
-  'sse:event:delta\ndata:{"text":"幂等指同一请求"}\n\n'
-  + 'event:delta\ndata:{"text":"重复执行对状态影响相同。"}\n\n'
-  + 'event:done\ndata:{"status":"explained",'
+const SSE_TEACH_DONE =
+  'event:done\ndata:{"status":"explained",'
   + '"explanation":"幂等指同一请求重复执行对状态影响相同。",'
-  + '"newTerms":["进程"],"newTermCount":1}\n\n';
+  + '"newTerms":["进程"],"newTermCount":1,'
+  + '"diagram":{"knowledgeMap":"重试 → 幂等","mechanismSteps":['
+  + '{"id":"step-1","text":"收到第一次请求。"},{"id":"step-2","text":"重试时检查处理记录。"}],'
+  + '"commentary":"幂等指同一请求重复执行对状态影响相同。"}}\n\n';
 
 /** 简易路由式假 fetch：按「方法 + URL 片段」匹配，**最长片段优先**。 */
 function mockFetch(handlers: Handler[]) {
@@ -20,9 +20,8 @@ function mockFetch(handlers: Handler[]) {
     const method = (init?.method ?? 'GET').toUpperCase();
     for (const [m, fragment, body, status = 200] of ordered) {
       if (m === method && url.includes(fragment)) {
-        // 以 sse: 开头表示"这是 SSE 原始响应"
-        if (typeof body === 'string' && body.startsWith('sse:')) {
-          return new Response(body.slice(4), {
+        if (body instanceof ReadableStream) {
+          return new Response(body, {
             status,
             headers: { 'Content-Type': 'text/event-stream' },
           });
@@ -105,7 +104,10 @@ describe('App（聊天式）', () => {
       currentTermId: 't1',
       currentTermStatus: 'queued',
     };
-    mockFetch([
+    let teaching!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start: (controller) => { teaching = controller; } });
+    const encoder = new TextEncoder();
+    const fetchMock = mockFetch([
       ['POST', '/api/goals/propose', {
         goal: '幂等',
         plan: {
@@ -123,13 +125,13 @@ describe('App（聊天式）', () => {
         goal: '幂等', goalTermId: 't1', createdNodes: 2, createdEdges: 1, order: ['重试', '幂等'],
       }],
       ['POST', '/api/sessions', session],
-      ['GET', '/api/terms/t1/teach/stream', SSE_TEACH],
+      ['GET', '/api/terms/t1/teach/stream', stream],
       ['GET', '/api/sessions/s1', session],
       ['GET', '/api/terms/t1', { ...term, status: 'explained' }],
     ]);
 
     render(<App />);
-    fireEvent.change(screen.getByPlaceholderText(/说一个想学的知识点/), {
+    fireEvent.change(screen.getByPlaceholderText(/直接提问/), {
       target: { value: '我想学幂等' },
     });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -141,13 +143,55 @@ describe('App（聊天式）', () => {
 
     // ② 点头后才落库并开始讲解
     fireEvent.click(screen.getByRole('button', { name: /就这样/ }));
+    expect(await screen.findByRole('status')).toHaveTextContent('正在准备讲解');
+    await act(async () => {
+      teaching.enqueue(encoder.encode('event:delta\ndata:{"text":"这是一段未校验的讲解"}\n\n'));
+    });
+    expect(screen.queryByText('这是一段未校验的讲解')).toBeNull();
+    teaching.enqueue(encoder.encode('event:retry\ndata:{"attempt":1}\n\n'));
+    expect(await screen.findByText('正在调整讲解…')).toBeInTheDocument();
+    teaching.enqueue(encoder.encode(SSE_TEACH_DONE));
+    teaching.close();
 
+    expect(await screen.findByRole('region', { name: '知识地图' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '机制图' })).toBeNull();
     expect(
       await screen.findByText('幂等指同一请求重复执行对状态影响相同。', {}, { timeout: 4000 }),
     ).toBeInTheDocument();
+    expect(screen.queryByText('正在调整讲解…')).toBeNull();
+    expect(screen.getByRole('region', { name: '知识地图' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '机制图' })).toHaveTextContent('重试时检查处理记录。');
+    expect(screen.queryByRole('button', { name: /追问/ })).toBeNull();
     await waitFor(() =>
       expect(screen.getByText(/本段引入新术语：进程/)).toBeInTheDocument(),
     );
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/note-draft'))).toBe(false);
+  });
+
+  it('没有学习节点时，现实问题和后续补充交给对话规划，不自动排课', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations/c1/messages', { items: [] }],
+      ['GET', '/api/conversations/c1', { currentSessionId: null }],
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '讨论' }], total: 1 }],
+      ['POST', '/api/conversations/c1/messages', { id: 'saved-turn' }],
+      ['POST', '/api/conversations/respond', { action: 'reply', answer: '先看休息后能从哪里接上。' }],
+    ]);
+    render(<App />);
+    await screen.findByText('讨论');
+    await waitFor(() => expect(screen.queryByText('正在恢复学习对话…')).toBeNull());
+    const box = await screen.findByRole('textbox', { name: '学习消息' });
+    const send = screen.getByRole('button', { name: '发送' });
+    fireEvent.change(box, { target: { value: '怎么判断我是在调整计划还是逃避？' } });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    expect(await screen.findByText('先看休息后能从哪里接上。')).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: '其实我怕一停就回不来' } });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) =>
+      String(url).endsWith('/respond'))).toHaveLength(2));
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/goals/propose'))).toBe(false);
   });
 
   it('路径卡可以点「先等等」取消，不落库', async () => {
@@ -160,7 +204,7 @@ describe('App（聊天式）', () => {
     ]);
 
     render(<App />);
-    fireEvent.change(screen.getByPlaceholderText(/说一个想学的知识点/), {
+    fireEvent.change(screen.getByPlaceholderText(/直接提问/), {
       target: { value: '我想学幂等' },
     });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -287,6 +331,80 @@ describe('App（聊天式）', () => {
       path === '/api/notes/images' && init?.method === 'POST')).toHaveLength(1);
   });
 
+  it('在缩放且滚动后的画布按粘贴瞬间的鼠标位置插图', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/notebooks', { items: [], unfiledCount: 0 }],
+      ['GET', '/api/notes', { items: [] }],
+      ['POST', '/api/notes/images', { id: 'i1', url: '/test-image.png' }],
+    ]);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '笔记' }));
+    fireEvent.click(screen.getByRole('button', { name: /写笔记/ }));
+    const title = screen.getByRole('textbox', { name: '标题' });
+    const editor = await screen.findByRole('textbox', { name: '笔记正文' });
+    fireEvent.change(title, { target: { value: '我的笔记' } });
+    vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(new DOMRect(40, -100, 550, 800));
+    const originalHitTest = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => editor });
+    try {
+      fireEvent.mouseMove(editor, { clientX: 150, clientY: 100 });
+      fireEvent.paste(title, {
+        clipboardData: { files: [new File(['fixture'], 'clipboard.png', { type: 'image/png' })] },
+      });
+      fireEvent.mouseMove(editor, { clientX: 200, clientY: 150 });
+
+      const image = await screen.findByRole('img', { name: '图片' });
+      const frame = image.closest('[data-free-image="true"]') as HTMLElement;
+      expect(frame.style.getPropertyValue('--free-image-x')).toBe('40%');
+      expect(frame.style.getPropertyValue('--free-image-y')).toBe('400px');
+      expect(title).toHaveValue('我的笔记');
+      expect(title).toHaveFocus();
+    } finally {
+      if (originalHitTest) Object.defineProperty(document, 'elementFromPoint', originalHitTest);
+      else Reflect.deleteProperty(document, 'elementFromPoint');
+    }
+  });
+
+  it('正文行的空白处单击保留光标，双击在当前位置创建文本框', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const note = {
+      id: 'n1', title: '长笔记', body: '<p>正文</p>'.repeat(60), bodyFormat: 'html',
+      source: 'user', notebookId: null,
+    };
+    mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/notebooks', { items: [], unfiledCount: 1 }],
+      ['GET', '/api/notes', { items: [note] }],
+    ]);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '笔记' }));
+    fireEvent.click(await screen.findByText(note.title));
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const editor = await screen.findByRole('textbox', { name: '笔记正文' });
+    vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(new DOMRect(40, -1200, 1100, 1800));
+    const paragraph = editor.querySelector('p:last-child')!;
+    const createRange = document.createRange.bind(document);
+    const rangeSpy = vi.spyOn(document, 'createRange').mockImplementation(() =>
+      Object.assign(createRange(), { getClientRects: () => [new DOMRect(40, 490, 36, 20)] }),
+    );
+    try {
+      fireEvent.doubleClick(paragraph, { clientX: 53, clientY: 500 });
+      expect(editor.querySelector('.node-noteTextBox')).toBeNull();
+
+      const blank = { clientX: 340, clientY: 500 };
+      expect(fireEvent.mouseDown(paragraph, blank)).toBe(false);
+      expect(editor.querySelector('.node-noteTextBox')).toBeNull();
+      fireEvent.doubleClick(paragraph, blank);
+
+      const box = editor.querySelector<HTMLElement>('.node-noteTextBox');
+      expect(box?.style.getPropertyValue('--note-text-y')).toBe('1700px');
+    } finally {
+      rangeSpy.mockRestore();
+    }
+  });
+
   it('编辑已有笔记默认全屏，退出全屏保留同一个编辑器和未保存的内容', async () => {
     sessionStorage.setItem('notes-agent.token', 't-1');
     const note = {
@@ -366,7 +484,9 @@ describe('App（聊天式）', () => {
       ['GET', '/api/conversations/c1', { currentSessionId: 's1', noteSource }],
       ['GET', '/api/conversations/c1/messages', { items: [{
         id: 'm1', role: 'agent', content: '线程与进程共享一部分资源。',
-        meta: JSON.stringify({ references: [{ noteId: 'n1', title: note.title }] }),
+        meta: JSON.stringify({ references: [{ noteId: 'n1', title: note.title }], lessonTermId: 't1',
+          diagram: { knowledgeMap: '进程 → 线程', mechanismSteps: [{ id: 'step-1', text: '线程共享进程资源。' }],
+            commentary: '线程与进程共享一部分资源。' } }),
       }] }],
       ['GET', '/api/sessions/s1', session],
       ['GET', '/api/terms/t1', { id: 't1', names: [{ display: '线程', kind: 'canonical' }] }],
@@ -376,6 +496,7 @@ describe('App（聊天式）', () => {
     ]);
     render(<App />);
     const confirm = await screen.findByRole('button', { name: /判定已通过/ });
+    expect(screen.getByRole('region', { name: '机制图' })).toHaveTextContent('线程共享进程资源。');
     expect(confirm).toBeEnabled();
     fireEvent.click(confirm);
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -429,14 +550,20 @@ describe('App（聊天式）', () => {
         termId: 't1', status: 'answered',
         answer: '实体是文本里能指代某样东西的片段。', newTerms: [],
       }],
+      ['POST', '/api/terms/t1/self-confirm', { status: 'confirmed' }],
+      ['POST', '/api/terms/t1/restatement', { status: 'explained', missingElements: ['边界'] }],
+      ['POST', '/api/sessions/s1/next', { completed: true }],
+      ['POST', '/api/terms/t1/note-draft', {
+        noteId: 'n1', title: '实体识别草稿', body: '整理已讲过的内容', concepts: [], relations: [],
+      }],
     ]);
 
     render(<App />);
     // 等学习进度恢复完成（占位提示变成"复述"）
-    const box = await screen.findByPlaceholderText(/复述一遍/);
+    const box = await screen.findByPlaceholderText(/直接提问、复述/);
 
     fireEvent.change(box, {
-      target: { value: '为什么实体要分类型？' },
+      target: { value: '第2步我没看明白' },
     });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
 
@@ -447,5 +574,20 @@ describe('App（聊天式）', () => {
     const urls = fetchMock.mock.calls.map((c) => String(c[0]));
     expect(urls.some((u) => u.includes('/ask'))).toBe(true);
     expect(urls.some((u) => u.includes('/restatement'))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url, init]) =>
+      String(url).includes('/ask') && JSON.parse(String(init?.body)).question === '第2步我没看明白')).toBe(true);
+    fireEvent.change(box, { target: { value: '第一步标出候选片段，第二步判断这些片段的类型。' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByText(/缺 边界/)).toBeInTheDocument();
+    const selfConfirmButton = await screen.findByRole('button', { name: /我确实懂了/ });
+    await waitFor(() => expect(selfConfirmButton).toBeEnabled());
+    fireEvent.click(selfConfirmButton);
+    expect(await screen.findByText(/学习完成。想深入了解/)).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/note-draft'))).toBe(false);
+
+    fireEvent.change(box, { target: { value: '帮我把刚才的讲解整理成笔记' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByText('笔记草稿：实体识别草稿')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/note-draft'))).toHaveLength(1);
   });
 });

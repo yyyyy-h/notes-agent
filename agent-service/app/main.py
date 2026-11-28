@@ -1,6 +1,6 @@
 """Agent 服务入口。
 
-只暴露 5 个端点，不含业务状态；所有落库与规则判定都在 Java 内核。
+对内提供教学模型调用和教学现场持久化。
 """
 
 from __future__ import annotations
@@ -8,14 +8,23 @@ from __future__ import annotations
 import os
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import prompts, service
 from .contract import AgentRequest, AgentResponse
 from .embedding import EmbeddingUnavailable, SiliconFlowEmbedding
 from .provider import DeepSeekProvider, LlmProvider, LlmUnavailable
+from .study_workflow import WorkflowError
+from .teaching_api import router as teaching_router
 
 app = FastAPI(title="notes-agent agent-service", version="0.1.0")
+app.include_router(teaching_router)
+
+
+@app.exception_handler(WorkflowError)
+async def workflow_error(_request, error: WorkflowError):
+    return JSONResponse(status_code=error.status, content={"code": error.code, "message": error.message})
 
 
 class EmbedRequest(BaseModel):

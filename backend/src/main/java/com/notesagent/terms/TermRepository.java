@@ -167,7 +167,7 @@ public class TermRepository {
     /** 该术语的复述记录数量（有学习痕迹的词不允许自动合并）。 */
     public long countRecitations(UUID ownerId, UUID termId) {
         Long n = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
-                "select count(*) from app.recitations where owner_id = ? and term_id = ?",
+                "select count(*) from teaching_workflow.recitations where owner_id = ? and term_id = ?",
                 Long.class, ownerId, termId));
         return n == null ? 0 : n;
     }

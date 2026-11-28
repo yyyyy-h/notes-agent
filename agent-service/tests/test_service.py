@@ -146,7 +146,7 @@ def test_health_endpoint() -> None:
     client = TestClient(app)
     body = client.get("/v1/health").json()
     assert body["status"] == "UP"
-    assert body["prompts"]["proposer"] == "proposer-system-v2"
+    assert body["prompts"]["proposer"] == "proposer-system-v6"
 
 
 @pytest.mark.parametrize("role", ["proposer", "judge"])
@@ -164,8 +164,10 @@ GOOD_PLAN = json.dumps(
     {
         "goal": "线程",
         "nodes": [
-            {"name": "进程", "status": "unknown", "why": "线程依附进程存在"},
-            {"name": "线程", "status": "unknown", "why": "本次目标"},
+            {"name": "进程", "status": "unknown", "why": "线程依附进程存在",
+             "focus": "进程提供资源", "nextUse": "理解线程共享哪些资源"},
+            {"name": "线程", "status": "unknown", "why": "本次目标",
+             "focus": "独立执行流", "nextUse": "分析并发执行"},
         ],
         "edges": [{"from": "进程", "to": "线程", "type": "prerequisite", "why": "先懂进程"}],
         "order": ["进程", "线程"],
@@ -187,8 +189,9 @@ def test_plan_ok() -> None:
     assert resp.payload is not None
     assert [n.name for n in resp.payload.nodes] == ["进程", "线程"]
     assert resp.payload.order == ["进程", "线程"]
+    assert resp.payload.nodes[0].nextUse == "理解线程共享哪些资源"
     assert resp.trace is not None
-    assert resp.trace.prompt_version == "plan-system-v3"
+    assert resp.trace.prompt_version == "plan-system-v4"
 
 
 def test_plan_rejects_unknown_edge_type() -> None:
@@ -223,6 +226,14 @@ def test_plan_prompt_mentions_goal_and_existing_graph() -> None:
     assert "先学会" in system or "前置" in system
 
 
+def test_plan_repairs_missing_teaching_task() -> None:
+    incomplete = json.loads(GOOD_PLAN)
+    del incomplete["nodes"][0]["focus"]
+    resp = service.run(_plan_request(), FakeProvider([json.dumps(incomplete), GOOD_PLAN]))
+    assert resp.status == "ok"
+    assert resp.trace.repair_attempts == 1
+
+
 # ---------- 答疑（/v1/ask） ----------
 
 GOOD_ANSWER = json.dumps(
@@ -243,7 +254,7 @@ def test_ask_ok() -> None:
     assert resp.payload is not None
     assert "实体" in resp.payload.answer
     assert resp.trace is not None
-    assert resp.trace.prompt_version == "ask-system-v2"
+    assert resp.trace.prompt_version == "ask-system-v7"
 
 
 def test_ask_prompt_puts_question_in_untrusted_zone() -> None:
@@ -251,6 +262,70 @@ def test_ask_prompt_puts_question_in_untrusted_zone() -> None:
     assert "【Z3 学习者的追问" in user
     assert "具体什么是实体？" in user
     assert "不要" in system  # 约束存在
+
+
+def test_ask_can_request_one_prerequisite_and_use_the_result() -> None:
+    payload = _ask_request().model_dump()
+    payload["facts"]["question"] = "机制图第二步我没弄懂，原子性是什么意思？"
+    response = {
+        "answer": "直接解释这一步。", "new_terms": [], "lookup_prerequisite": "原子性",
+        "learning_diagnosis": {"kind": "prerequisite_gap", "evidence": "原子性是什么意思",
+                               "stuck_at": "第二步依赖原子性，但学习者在问原子性的含义。"},
+    }
+    first = service.run(AgentRequest.model_validate(payload), FakeProvider([json.dumps(response)]))
+    assert first.payload.lookup_prerequisite == "原子性"
+    payload["facts"]["prerequisite_evidence"] = {
+        "query": "原子性", "name": "原子性", "definition": "操作不可分割。",
+        "status": "explained", "relations": ["原子性 → CAS（plan/prerequisite）"],
+    }
+    _, prompt = service.build_user_prompt(AgentRequest.model_validate(payload))
+    assert "工具已执行" in prompt
+    assert "原子性 → CAS" in prompt
+    assert "接回原来的步号" in prompt
+    assert payload["facts"]["question"] in prompt
+    second = service.run(AgentRequest.model_validate(payload), FakeProvider([json.dumps(response)]))
+    assert second.payload.lookup_prerequisite is None
+
+
+@pytest.mark.parametrize(("kind", "evidence", "keep_diagnosis"), [
+    ("prerequisite_gap", "用户没说过的推断", False),
+    ("relation_gap", "具体什么是实体", True),
+])
+def test_tool_lookup_requires_grounded_prerequisite_diagnosis(kind, evidence, keep_diagnosis) -> None:
+    response = {
+        "answer": "直接解释这一步。", "new_terms": [], "lookup_prerequisite": "原子性",
+        "learning_diagnosis": {"kind": kind, "evidence": evidence, "stuck_at": "需要补清当前关系。"},
+    }
+    result = service.run(_ask_request(), FakeProvider([json.dumps(response)]))
+    assert result.payload.answer == response["answer"]
+    assert result.payload.lookup_prerequisite is None
+    assert (result.payload.learning_diagnosis is not None) == keep_diagnosis
+
+
+def test_ask_prompt_carries_the_previous_explanation_and_recent_dialogue() -> None:
+    payload = _ask_request().model_dump(mode="json", exclude_none=True)
+    payload["facts"].update({
+        "explanation": "第②步比较当前值和预期值。",
+        "mechanism_steps": [{"id": "step-2", "text": "比较当前值和预期值"}],
+        "teaching_task": {
+            "goal": "原子计数器", "why": "理解竞争时的更新",
+            "focus": "更新失败后重新读取", "nextUse": "计数器的重试循环",
+        },
+        "recent_turns": [{"role": "you", "text": "为什么要比较？"},
+                         {"role": "agent", "text": "因为共享值可能变了。"}],
+    })
+    request = AgentRequest.model_validate(payload)
+    _, user = service.build_user_prompt(request)
+    assert "当前教学上下文 JSON（参考数据）" in user
+    assert "第②步比较当前值和预期值。" in user
+    assert '"id": "step-2"' in user
+    assert "计数器的重试循环" in user
+    assert user.index("为什么要比较？") < user.index("因为共享值可能变了。")
+    assert service.run(request, FakeProvider([GOOD_ANSWER])).status == "ok"
+    payload["facts"]["teaching_task"].update(goal="无锁队列", focus="更新共享引用", nextUse="发布新节点")
+    _, other = service.build_user_prompt(AgentRequest.model_validate(payload))
+    assert "发布新节点" in other
+    assert "计数器的重试循环" not in other
 
 
 def test_ask_rejects_too_many_new_terms() -> None:
