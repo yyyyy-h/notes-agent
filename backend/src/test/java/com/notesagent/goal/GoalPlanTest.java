@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
+import com.notesagent.chat.ConversationRepository;
 import com.notesagent.support.PostgresTestContainer;
 import java.util.List;
 import java.util.UUID;
@@ -44,12 +45,20 @@ class GoalPlanTest {
     static class StubPlan implements PlanPort {
         Plan next;
         int calls = 0;
+        JsonNode learningIntent;
 
         @Override
         public Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms,
                             List<EdgeRef> existingEdges) {
             calls++;
             return next;
+        }
+
+        @Override
+        public Plan propose(UUID ownerId, String goal, List<TermRef> terms, List<EdgeRef> edges,
+                            List<com.notesagent.retrieval.Material> materials, JsonNode intent) {
+            learningIntent = intent;
+            return propose(ownerId, goal, terms, edges);
         }
     }
 
@@ -79,14 +88,49 @@ class GoalPlanTest {
     private ObjectMapper objectMapper;
     @Autowired
     private StubPlan stub;
+    @Autowired
+    private ConversationRepository conversations;
 
     private String login() throws Exception {
+        return login(UUID.randomUUID());
+    }
+
+    private String login(UUID owner) throws Exception {
         String username = "gl_" + UUID.randomUUID().toString().substring(0, 8);
-        users.insert(UUID.randomUUID(), username, hasher.hash(PASSWORD));
+        users.insert(owner, username, hasher.hash(PASSWORD));
         MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, PASSWORD)))
                 .andExpect(status().isOk()).andReturn();
         return objectMapper.readTree(r.getResponse().getContentAsString()).get("token").asText();
+    }
+
+    @Test
+    void usesOnlyTheHandoffForThisOwnerConversationAndGoal() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID conversation = UUID.randomUUID();
+        UUID handoff = UUID.randomUUID();
+        String token = login(owner);
+        conversations.insert(owner, conversation, "线程");
+        assertThat(conversations.saveStudyHandoff(owner, conversation, null, handoff, "线程",
+                "{\"version\":2,\"confusion\":\"共享资源的可见性\"}")).isTrue();
+        stub.next = goodPlan("线程");
+
+        String request = """
+                {"goal":"线程","conversationId":"%s","studyHandoffId":"%s"}
+                """.formatted(conversation, handoff);
+        mvc.perform(post("/api/goals/propose").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON).content(request))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.plan.studyHandoffId").value(handoff.toString()));
+        assertThat(stub.learningIntent.path("version").asInt()).isEqualTo(2);
+        assertThat(stub.learningIntent.path("confusion").asText()).isEqualTo("共享资源的可见性");
+        for (String wrong : List.of(request.replace("线程", "锁"), request.replace(conversation.toString(), UUID.randomUUID().toString()))) {
+            mvc.perform(post("/api/goals/propose").header("Authorization", "Bearer " + token)
+                            .contentType(APPLICATION_JSON).content(wrong))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("STUDY_HANDOFF_INVALID"));
+        }
+        mvc.perform(post("/api/goals/propose").header("Authorization", "Bearer " + login())
+                        .contentType(APPLICATION_JSON).content(request))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("STUDY_HANDOFF_INVALID"));
     }
 
     private static PlanPort.Plan goodPlan(String goal) {

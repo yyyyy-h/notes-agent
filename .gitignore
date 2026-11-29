@@ -41,3 +41,6 @@ agent-service/.pytest_cache/
 # 部署构建产物（由 scripts/build-standalone.sh 生成）
 backend/src/main/resources/static/
 .env.docker
+
+# Local copy of the DeepSeek tokenizer
+/agent-service/tokenizer.json

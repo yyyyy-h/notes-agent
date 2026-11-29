@@ -1,11 +1,72 @@
+import json
 from dataclasses import asdict
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.dialogue import DialogueRequest, Discussion, NodeUnderstanding
 from app.provider import Completion, DeepSeekProvider
-from app.teaching_api import require_store
+from app.teaching_api import require_store, run_dialogue
+
+
+def test_explicit_node_correction_is_versioned_and_passed_only_to_node(monkeypatch):
+    owner, conversation, scope = (uuid4() for _ in range(3))
+
+    class Store:
+        states = []
+
+        def read_node_understanding(self, who, conv, node):
+            assert (who, conv, node) == (owner, conversation, scope)
+            return self.states[-1] if self.states else None
+
+        def save_node_correction(self, who, conv, node, version, source, correction):
+            assert (who, conv, node) == (owner, conversation, scope)
+            self.states.append(NodeUnderstanding(version=version, source_message_id=source, correction=correction))
+            return True
+
+        def save_dialogue_trace(self, *args):
+            pass
+
+    class Model:
+        model = "test"
+        inputs = []
+        correction = None
+        change = None
+
+        def complete(self, system, prompt):
+            self.inputs.append(json.loads(prompt))
+            return Completion(json.dumps({"answer": "继续讲当前卡点。", "local": {"confusion": "旧猜测"},
+                                          "correction": self.correction, "change": self.change}))
+
+    store, model = Store(), Model()
+    monkeypatch.setattr(DeepSeekProvider, "from_env", lambda: model)
+    previous = Discussion(originalQuestion="学线程", situation="", tension="", outcome="")
+
+    def turn(text):
+        return run_dialogue(DialogueRequest(text=text, previous=previous, conversationId=conversation,
+                                            nodeScopeId=scope, sourceMessageId=uuid4()), owner, store)
+
+    model.correction = {"evidence": "我懂共享变量，卡在可见性", "understood": "共享变量", "blocker": "可见性"}
+    model.change = {"kind": "core_confusion", "evidence": "卡在可见性", "impact": "改讲可见性"}
+    first = turn("我懂共享变量，卡在可见性。")
+    assert first.nodeContext.confusion == "可见性"
+    assert first.discussion == previous
+    assert [call.role for call in first.usage] == ["node"]
+    assert first.usage[0].context["node_understanding"]["saved_version"] == 1
+
+    model.change = None
+    model.correction = {"evidence": "我卡的是何时看见修改", "blocker": "修改何时可见"}
+    second = turn("说具体点，我卡的是何时看见修改。")
+    assert second.usage[0].context["node_understanding"]["saved_version"] == 2
+    assert model.inputs[-1]["confirmed_understanding"]["version"] == 1
+
+    model.correction = {"evidence": "我不懂线程", "blocker": "线程"}
+    third = turn("能举个例子吗？")
+    assert third.correction is None
+    assert [call.role for call in third.usage] == ["node"]
+    assert model.inputs[-1]["confirmed_understanding"]["correction"]["blocker"] == "修改何时可见"
+    assert len(store.states) == 2
 
 
 def test_gateway_saves_and_reads_only_the_requested_owner_and_session(monkeypatch):
@@ -107,3 +168,10 @@ def test_dialogue_traces_are_tenant_scoped_and_exclude_prompt_text(monkeypatch):
         assert [item["role"] for item in trace.json()["invocations"]] == ["planner", "node"]
         assert "私人问题" not in trace.text
         assert client.get(f"{url}/traces/{request}", headers={**headers, "X-Owner-Id": str(other)}).status_code == 404
+
+        stream = client.post(f"{url}/stream", headers=headers, json={"text": "私人问题"})
+        assert stream.status_code == 200
+        planner, node, done = map(json.loads, stream.text.splitlines())
+        assert planner == {"stage": "planner"}
+        assert node == {"stage": "node"}
+        assert done["result"]["answer"] == "回答"

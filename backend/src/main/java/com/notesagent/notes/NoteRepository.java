@@ -108,18 +108,24 @@ public class NoteRepository {
      * @param unfiledOnly 只看"未分类"（与 notebookId 互斥）
      */
     public List<Note> list(UUID ownerId, int limit, UUID notebookId, boolean unfiledOnly) {
+        return list(ownerId, limit, notebookId, unfiledOnly, false);
+    }
+
+    public List<Note> list(UUID ownerId, int limit, UUID notebookId, boolean unfiledOnly, boolean agentOnly) {
         StringBuilder sql = new StringBuilder(
                 "select id, owner_id, title, body, body_format, status, source, term_id, notebook_id, "
                         + "created_at, updated_at, deleted_at "
                         + "from app.notes where owner_id = ? and deleted_at is null ");
-        if (unfiledOnly) {
-            sql.append("and notebook_id is null ");
+        if (agentOnly) {
+            sql.append("and source = 'agent' ");
+        } else if (unfiledOnly) {
+            sql.append("and notebook_id is null and source = 'user' ");
         } else if (notebookId != null) {
-            sql.append("and notebook_id = ? ");
+            sql.append("and notebook_id = ? and source = 'user' ");
         }
         sql.append("order by updated_at desc limit ?");
 
-        Object[] args = unfiledOnly || notebookId == null
+        Object[] args = agentOnly || unfiledOnly || notebookId == null
                 ? new Object[]{ownerId, limit}
                 : new Object[]{ownerId, notebookId, limit};
         return tenantJdbc.inTenant(ownerId,

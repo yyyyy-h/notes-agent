@@ -1,5 +1,6 @@
 package com.notesagent.goal;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.UUID;
 
@@ -34,5 +35,10 @@ public interface PlanPort {
     default Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms,
                          List<EdgeRef> existingEdges, List<com.notesagent.retrieval.Material> materials) {
         return propose(ownerId, goal, existingTerms, existingEdges);
+    }
+
+    default Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms, List<EdgeRef> existingEdges,
+                         List<com.notesagent.retrieval.Material> materials, JsonNode learningIntent) {
+        return propose(ownerId, goal, existingTerms, existingEdges, materials);
     }
 }

@@ -7,7 +7,9 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -53,8 +55,13 @@ public class ConversationController {
     }
 
     @PostMapping("/respond")
-    public Map<String, String> respond(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
+    public Map<String, Object> respond(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
         return dialogue.respond(request.conversationId(), request.text());
+    }
+
+    @PostMapping(value = "/respond/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamDialogue(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
+        return dialogue.stream(request.conversationId(), request.text());
     }
 
     @GetMapping("/respond/traces/{requestId}")

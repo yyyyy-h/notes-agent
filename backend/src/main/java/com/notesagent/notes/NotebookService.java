@@ -27,7 +27,7 @@ public class NotebookService {
                     "select b.id, b.name, b.sort_order, count(n.id) as cnt "
                             + "from app.notebooks b "
                             + "left join app.notes n on n.notebook_id = b.id "
-                            + "    and n.owner_id = b.owner_id and n.deleted_at is null "
+                            + "    and n.owner_id = b.owner_id and n.deleted_at is null and n.source = 'user' "
                             + "where b.owner_id = ? "
                             + "group by b.id, b.name, b.sort_order "
                             + "order by b.sort_order asc, b.created_at asc",
@@ -42,11 +42,16 @@ public class NotebookService {
 
             Integer unfiled = jdbc.queryForObject(
                     "select count(*) from app.notes "
-                            + "where owner_id = ? and notebook_id is null and deleted_at is null",
+                            + "where owner_id = ? and notebook_id is null and deleted_at is null and source = 'user'",
+                    Integer.class, ownerId);
+
+            Integer agentCount = jdbc.queryForObject(
+                    "select count(*) from app.notes where owner_id = ? and deleted_at is null and source = 'agent'",
                     Integer.class, ownerId);
 
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("items", items);
+            body.put("agentCount", agentCount == null ? 0 : agentCount);
             body.put("unfiledCount", unfiled == null ? 0 : unfiled);
             return body;
         });

@@ -1,144 +1,185 @@
-import type { Plan } from '../api/client';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Plan, PlanEdge } from '../api/client';
 
 const EDGE_LABEL: Record<string, string> = {
-  prerequisite: '前提',
+  prerequisite: '前置',
   part_of: '属于',
-  derived_from: '由…推出',
+  derived_from: '由其推出',
 };
 
-/**
- * 路径图（带箭头的迷你依赖图）。
- *
- * 分层布局：没有前置的节点在第 0 层，其余按最长前置链往下排。
- * 用 SVG 画，文字不会乱码；点不需要交互，纯展示。
- */
-export default function PlanGraph({ plan }: { plan: Plan }) {
-  const nodeW = 96;
-  const nodeH = 30;
-  const gapX = 16;
-
-  const depth = new Map<string, number>();
-  const edgesOf = (name: string) => plan.edges.filter((e) => e.to === name);
-
-  const compute = (name: string, seen: Set<string>): number => {
-    const cached = depth.get(name);
-    if (cached !== undefined) {
-      return cached;
+function hasIndirectPath(from: string, to: string, successors: Map<string, string[]>) {
+  const pending = (successors.get(from) ?? []).filter((name) => name !== to);
+  const seen = new Set(pending);
+  for (const name of pending) {
+    for (const next of successors.get(name) ?? []) {
+      if (next === to) return true;
+      if (!seen.has(next)) {
+        seen.add(next);
+        pending.push(next);
+      }
     }
-    if (seen.has(name)) {
-      return 0; // 环（不该出现）：就地当根，避免无限递归
+  }
+  return false;
+}
+
+function layout(plan: Plan) {
+  const names = [...new Set([...plan.order, ...plan.nodes.map(({ name }) => name)])];
+  const depth = new Map(names.map((name) => [name, 0]));
+  const incoming = new Map(names.map((name) => [name, 0]));
+  const edges = plan.edges.filter(({ from, to }) => from !== to && depth.has(from) && depth.has(to));
+  const prerequisites = edges.filter(({ type }) => type === 'prerequisite');
+  const successors = new Map<string, string[]>();
+  for (const { from, to } of prerequisites) {
+    incoming.set(to, incoming.get(to)! + 1);
+    const children = successors.get(from) ?? [];
+    children.push(to);
+    successors.set(from, children);
+  }
+
+  const ready = names.filter((name) => incoming.get(name) === 0);
+  for (const name of ready) {
+    for (const to of successors.get(name) ?? []) {
+      depth.set(to, Math.max(depth.get(to)!, depth.get(name)! + 1));
+      const remaining = incoming.get(to)! - 1;
+      incoming.set(to, remaining);
+      if (remaining === 0) ready.push(to);
     }
-    seen.add(name);
-    const preds = edgesOf(name);
-    const d = preds.length === 0
-      ? 0
-      : Math.max(...preds.map((p) => compute(p.from, new Set(seen)))) + 1;
-    depth.set(name, d);
-    return d;
+  }
+
+  const acyclic = ready.length === names.length;
+  const visibleEdges = acyclic
+    ? edges.filter(({ from, to, type }) => type !== 'prerequisite' || !hasIndirectPath(from, to, successors))
+    : edges;
+
+  if (acyclic) {
+    // Place short branches just above their first dependent instead of spanning empty rows.
+    for (const name of [...ready].reverse()) {
+      const children = successors.get(name);
+      if (children?.length) depth.set(name, Math.min(...children.map((child) => depth.get(child)!)) - 1);
+    }
+  }
+
+  const rows: string[][] = [];
+  for (const name of names) {
+    // Incomplete or cyclic prerequisites do not prevent a plan from being rendered.
+    const rank = depth.get(name)!;
+    (rows[rank] ??= []).push(name);
+  }
+  return { rows: rows.filter(Boolean), edges, visibleEdges, depth };
+}
+
+function portX(
+  edge: PlanEdge,
+  endpoint: 'from' | 'to',
+  edges: PlanEdge[],
+  nodes: Map<string | undefined, DOMRect>,
+  box: DOMRect,
+) {
+  const opposite = endpoint === 'from' ? 'to' : 'from';
+  const centerX = (name: string) => {
+    const rect = nodes.get(name);
+    return rect ? rect.left + rect.width / 2 : 0;
   };
+  const siblings = edges.filter((item) => item[endpoint] === edge[endpoint])
+    .sort((a, b) => centerX(a[opposite]) - centerX(b[opposite]));
+  return box.left + box.width * (0.2 + 0.6 * (siblings.indexOf(edge) + 1) / (siblings.length + 1));
+}
 
-  plan.nodes.forEach((n) => compute(n.name, new Set()));
+export default function PlanGraph({ plan }: { plan: Plan }) {
+  const { rows, edges, visibleEdges, depth } = useMemo(() => layout(plan), [plan]);
+  const canvas = useRef<HTMLDivElement>(null);
+  const [paths, setPaths] = useState<string[]>([]);
+  const markerId = useId();
 
-  const rows = new Map<number, string[]>();
-  for (const name of plan.order) {
-    const d = depth.get(name) ?? 0;
-    const list = rows.get(d) ?? [];
-    list.push(name);
-    rows.set(d, list);
-  }
-
-  const maxDepth = Math.max(0, ...rows.keys());
-  const rowWidth = (count: number) => count * nodeW + Math.max(0, count - 1) * gapX;
-  const width = Math.max(...[...rows.values()].map((r) => rowWidth(r.length)), nodeW) + 20;
-  const height = (maxDepth + 1) * (nodeH + 20) + 6;
-
-  const pos = new Map<string, { x: number; y: number }>();
-  for (const [d, names] of rows) {
-    const total = rowWidth(names.length);
-    let x = (width - total) / 2;
-    const y = 8 + d * (nodeH + 20);
-    for (const name of names) {
-      pos.set(name, { x, y });
-      x += nodeW + gapX;
+  useLayoutEffect(() => {
+    const surface = canvas.current;
+    if (surface === null) return;
+    function update() {
+      if (!surface || surface.clientWidth === 0) return;
+      const area = surface.getBoundingClientRect();
+      const nodes = new Map(Array.from(surface.querySelectorAll<HTMLElement>('[data-plan-node]'), (node) =>
+        [node.dataset.planNode, node.getBoundingClientRect()] as const));
+      const next = visibleEdges.map((edge, index) => {
+        const { from, to, type } = edge;
+        const source = nodes.get(from);
+        const target = nodes.get(to);
+        if (!source || !target) return '';
+        const startX = portX(edge, 'from', visibleEdges, nodes, source) - area.left;
+        const endX = portX(edge, 'to', visibleEdges, nodes, target) - area.left;
+        const startY = source.bottom - area.top;
+        const endY = target.top - area.top - 3;
+        const gap = endY - startY;
+        const interveningRow = [...nodes.values()].some((node) =>
+          node.top >= source.bottom && node.bottom <= target.top);
+        if (type === 'prerequisite' && depth.get(to)! - depth.get(from)! === 1 && gap >= 14 && !interveningRow) {
+          const middle = startY + gap / 2;
+          return `M ${startX} ${startY} C ${startX} ${middle}, ${endX} ${middle}, ${endX} ${endY}`;
+        }
+        const clearance = 8 + (index % 3) * 4;
+        const lane = index % 2 === 0 ? clearance : area.width - clearance;
+        return `M ${startX} ${startY} v ${clearance} H ${lane} V ${endY - clearance} H ${endX} V ${endY}`;
+      });
+      setPaths((current) => current.length === next.length && current.every((path, i) => path === next[i])
+        ? current : next);
     }
-  }
+    update();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(surface);
+    for (const node of surface.querySelectorAll<HTMLElement>('[data-plan-node]')) observer?.observe(node);
+    return () => observer?.disconnect();
+  }, [depth, visibleEdges]);
 
   return (
-    <svg
-      className="plan-graph"
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      role="img"
-    >
-      <defs>
-        <marker
-          id="plan-arrow"
-          viewBox="0 0 10 10"
-          refX="9"
-          refY="5"
-          markerWidth="7"
-          markerHeight="7"
-          orient="auto-start-reverse"
-        >
-          <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" />
-        </marker>
-      </defs>
-
-      {plan.edges.map((e) => {
-        const from = pos.get(e.from);
-        const to = pos.get(e.to);
-        if (from === undefined || to === undefined) {
-          return null;
-        }
-        const x1 = from.x + nodeW / 2;
-        const y1 = from.y + nodeH;
-        const x2 = to.x + nodeW / 2;
-        const y2 = to.y - 1;
-        const midY = (y1 + y2) / 2;
-        return (
-          <g key={`${e.from}-${e.to}-${e.type}`} className="plan-edge">
-            <path
-              d={`M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              markerEnd="url(#plan-arrow)"
-            />
-            <text x={(x1 + x2) / 2} y={midY + 4} textAnchor="middle" className="plan-edge-label">
-              {EDGE_LABEL[e.type] ?? e.type}
-            </text>
-          </g>
-        );
-      })}
-
-      {plan.nodes.map((n) => {
-        const p = pos.get(n.name);
-        if (p === undefined) {
-          return null;
-        }
-        const isGoal = n.name === plan.goal;
-        return (
-          <g key={n.name}>
-            <rect
-              x={p.x}
-              y={p.y}
-              width={nodeW}
-              height={nodeH}
-              rx={10}
-              className={isGoal ? 'plan-node plan-node-goal' : 'plan-node'}
-            />
-            <text
-              x={p.x + nodeW / 2}
-              y={p.y + nodeH / 2 + 5}
-              textAnchor="middle"
-              className="plan-node-label"
-            >
-              {n.name}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
+    <figure className="plan-graph" aria-label="学习路径关系图">
+      <div className="plan-graph-canvas" ref={canvas}>
+        <svg className="plan-graph-lines" aria-hidden="true">
+          <defs>
+            <marker id={markerId} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M 1 1 L 7 4 L 1 7" />
+            </marker>
+          </defs>
+          {visibleEdges.map(({ from, to, type }, index) => paths[index] && (
+            <path key={`${from}-${to}-${type}`} d={paths[index]}
+                  className={type === 'prerequisite' ? undefined : 'plan-graph-secondary'}
+                  markerEnd={`url(#${markerId})`} />
+          ))}
+        </svg>
+        {rows.map((names, index) => (
+          <ul key={index} className="plan-graph-layer">
+            {names.map((name) => {
+              const step = plan.order.indexOf(name);
+              const goal = name === plan.goal;
+              return (
+                <li key={name} data-plan-node={name} className={goal ? 'plan-graph-node is-goal' : 'plan-graph-node'}>
+                  {step >= 0 && <span className="plan-graph-index" aria-label={`第 ${step + 1} 步`}>{step + 1}</span>}
+                  <strong>{name}</strong>
+                  {goal && <small>学习目标</small>}
+                </li>
+              );
+            })}
+          </ul>
+        ))}
+      </div>
+      {edges.length > 0 && (
+        <>
+          <div className="plan-graph-key">
+            {edges.some(({ type }) => type === 'prerequisite') && <span>实线 · 前置</span>}
+            {edges.some(({ type }) => type !== 'prerequisite') && <span>虚线 · 其他关联</span>}
+          {visibleEdges.length < edges.length && <span>间接前置见关系说明</span>}
+          </div>
+          <details className="plan-graph-explanations">
+            <summary>关系说明</summary>
+            <ul aria-label="节点关系说明">
+              {edges.map(({ from, to, type, why }) => (
+                <li key={`${from}-${to}-${type}`}>
+                  <strong>{from}</strong><span> —[{EDGE_LABEL[type] ?? type}]→ </span><strong>{to}</strong>
+                  {why && <p>{why}</p>}
+                </li>
+              ))}
+            </ul>
+          </details>
+        </>
+      )}
+    </figure>
   );
 }

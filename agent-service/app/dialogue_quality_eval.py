@@ -55,8 +55,8 @@ class ObservedHarness(Harness):
         self.decisions: list[Decision] = []
         self.node_reply: NodeReply | None = None
 
-    def invoke(self, role, version, context, parse):
-        artifact = super().invoke(role, version, context, parse)
+    def invoke(self, role, version, context, parse, *, memory_trace=None):
+        artifact = super().invoke(role, version, context, parse, memory_trace=memory_trace)
         if isinstance(artifact, Decision):
             self.decisions.append(artifact)
         if isinstance(artifact, NodeReply):

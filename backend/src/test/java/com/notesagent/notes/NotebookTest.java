@@ -47,9 +47,16 @@ class NotebookTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private NoteRepository notes;
+
     private String login() throws Exception {
+        return login(UUID.randomUUID());
+    }
+
+    private String login(UUID ownerId) throws Exception {
         String username = "nb_" + UUID.randomUUID().toString().substring(0, 8);
-        users.insert(UUID.randomUUID(), username, hasher.hash(PASSWORD));
+        users.insert(ownerId, username, hasher.hash(PASSWORD));
         MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}"
                                 .formatted(username, PASSWORD)))
@@ -105,6 +112,41 @@ class NotebookTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].name").value("Agent 技术"))
                 .andExpect(jsonPath("$.items[0].noteCount").value(2));
+    }
+
+    @Test
+    void agentCategoryIncludesOldAssignmentsAndExcludesDeletedNotes() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        String other = login();
+        UUID note = UUID.randomUUID();
+        String notebook = createNotebook(token, "个人笔记");
+        createNote(token, "手写笔记", notebook);
+        notes.insertDraft(note, owner, "Agent 笔记", "正文", null, "{}", "{}");
+        notes.markActive(owner, note);
+        notes.moveToNotebook(owner, note, UUID.fromString(notebook));
+
+        mvc.perform(get("/api/notes?agentGenerated=true").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].id").value(note.toString()));
+        mvc.perform(get("/api/notes?notebookId=" + notebook).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].source").value("user"));
+        mvc.perform(get("/api/notebooks").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.agentCount").value(1))
+                .andExpect(jsonPath("$.items[0].noteCount").value(1));
+        mvc.perform(delete("/api/notes/" + note).header("Authorization", "Bearer " + other))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete("/api/notes/" + note).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/notes?agentGenerated=true").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(0));
+        mvc.perform(get("/api/notebooks").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.agentCount").value(0));
     }
 
     @Test

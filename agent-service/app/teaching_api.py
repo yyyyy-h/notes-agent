@@ -1,16 +1,21 @@
 """供认证后的 Java 网关读写正式提交的教学快照。"""
 
 import hmac
+import json
 import logging
 import os
-from typing import Annotated, Literal
+from queue import SimpleQueue
+from threading import Thread
+from typing import Annotated, Callable, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from .teaching_store import PostgresTeachingStore, TraceWriteError, configured_store
 from .contract import TeachingTask
 from .dialogue import DialogueRequest, DialogueResult, respond
+from .dialogue_memory import MemoryStoreError, prepare_node_memory
 from .harness import Harness
 from .provider import DeepSeekProvider, LlmUnavailable
 from .study_workflow import StudyWorkflow, WorkflowError
@@ -49,11 +54,57 @@ def require_store() -> PostgresTeachingStore:
 @router.post("/dialogue", response_model=DialogueResult)
 def dialogue(req: DialogueRequest, owner: Annotated[UUID, Depends(gateway_owner)],
              store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> DialogueResult:
+    return run_dialogue(req, owner, store)
+
+
+def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore,
+                 on_stage: Callable[[str], None] | None = None) -> DialogueResult:
     harness = None
     try:
         provider = DeepSeekProvider.from_env()
-        harness = Harness(provider, req.requestId)
-        return respond(req, provider, harness)
+        harness = Harness(provider, req.requestId, on_stage)
+        state = None
+        state_trace = {}
+        state_read_failed = False
+        if req.conversationId and req.nodeScopeId and req.previous and not req.previous.resolved:
+            try:
+                state = store.read_node_understanding(owner, req.conversationId, req.nodeScopeId)
+                if state:
+                    state_trace = {"read_version": state.version, "read_message_id": str(state.source_message_id)}
+            except (MemoryStoreError, ValueError):
+                state_read_failed = True
+                state_trace["status"] = "degraded"
+        result = respond(req, provider, harness, lambda: prepare_node_memory(store, owner, req, harness), state)
+        scope = req.requestId if result.resetNode else req.nodeScopeId
+        if result.correction and req.conversationId and scope and req.sourceMessageId and (
+            result.resetNode or not state_read_failed
+        ):
+            version = state.version + 1 if state and not result.resetNode else 1
+            try:
+                saved = store.save_node_correction(owner, req.conversationId, scope, version,
+                                                   req.sourceMessageId, result.correction)
+                state_trace["status"] = "saved" if saved else "conflict"
+                if saved:
+                    state_trace.update(saved_version=version, saved_message_id=str(req.sourceMessageId))
+            except MemoryStoreError:
+                state_trace["status"] = "degraded"
+        if state_trace:
+            for call in harness.invocations:
+                if call.role == "node":
+                    call.context["node_understanding"] = state_trace
+        revision = result.discussion.intentRevision if result.discussion else None
+        intent_trace = revision.model_dump(mode="json") if revision else None
+        if result.studyIntent and result.studyIntent.version:
+            intent_trace = {
+                "id": str(result.studyIntent.revisionId),
+                "version": result.studyIntent.version,
+                "source_message_id": str(result.studyIntent.sourceMessageId) if result.studyIntent.sourceMessageId else None,
+            }
+        if intent_trace:
+            for call in harness.invocations:
+                if call.role == "node":
+                    call.context["intent_revision"] = intent_trace
+        return result.model_copy(update={"usage": harness.invocations})
     except (LlmUnavailable, ValueError) as error:
         if harness is not None:
             harness.outcome = "failed"
@@ -64,6 +115,29 @@ def dialogue(req: DialogueRequest, owner: Annotated[UUID, Depends(gateway_owner)
                 store.save_dialogue_trace(owner, req.conversationId, harness)
             except TraceWriteError:
                 log.warning("对话追踪保存失败，请求 %s", harness.request_id)
+
+
+@router.post("/dialogue/stream")
+def dialogue_stream(req: DialogueRequest, owner: Annotated[UUID, Depends(gateway_owner)],
+                    store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> StreamingResponse:
+    events: SimpleQueue[dict | None] = SimpleQueue()
+
+    def produce() -> None:
+        try:
+            result = run_dialogue(req, owner, store, lambda role: events.put({"stage": role}))
+            events.put({"result": result.model_dump(mode="json")})
+        except Exception:
+            log.warning("对话执行失败，请求 %s", req.requestId)
+            events.put({"error": True})
+        finally:
+            events.put(None)
+
+    def lines():
+        Thread(target=produce, daemon=True).start()
+        while (event := events.get()) is not None:
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
 @router.get("/dialogue/traces/{request}")
@@ -83,7 +157,7 @@ def save_scene(conversation: UUID, session: UUID, term: UUID, scene: Scene,
     return Response(status_code=204)
 
 
-@router.get("/scenes/{conversation}/{session}/{term}", response_model=Scene)
+@router.get("/scenes/{conversation}/{session}/{term}", response_model=Scene, response_model_exclude_unset=True)
 def read_scene(conversation: UUID, session: UUID, term: UUID,
                owner: Annotated[UUID, Depends(gateway_owner)],
                store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> Scene:

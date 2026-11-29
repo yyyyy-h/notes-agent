@@ -48,9 +48,16 @@ class ConversationTest {
     @Autowired
     private com.notesagent.tenant.TenantAwareJdbc tenantJdbc;
 
+    @Autowired
+    private ConversationRepository conversations;
+
     private String login() throws Exception {
+        return login(UUID.randomUUID());
+    }
+
+    private String login(UUID ownerId) throws Exception {
         String username = "cv_" + UUID.randomUUID().toString().substring(0, 8);
-        users.insert(UUID.randomUUID(), username, hasher.hash(PASSWORD));
+        users.insert(ownerId, username, hasher.hash(PASSWORD));
         MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, PASSWORD)))
                 .andExpect(status().isOk()).andReturn();
@@ -65,6 +72,23 @@ class ConversationTest {
         return objectMapper.readTree(r.getResponse().getContentAsString()).get("id").asText();
     }
 
+    @Test
+    void dialogueReplyOnlyCommitsAgainstTheCheckpointItRead() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID conversation = UUID.fromString(createConversation(login(owner)));
+        UUID original = UUID.randomUUID();
+        UUID newer = UUID.randomUUID();
+        String meta = "{\"discussion\":{\"intent\":\"current\"}}";
+
+        assertThat(conversations.appendDialogueMessage(owner, conversation, null, original, "draft", meta)).isTrue();
+        conversations.appendMessage(owner, conversation, UUID.randomUUID(), "you", "change", null);
+        assertThat(conversations.appendDialogueMessage(owner, conversation, original, newer, "updated", meta)).isTrue();
+        assertThat(conversations.appendDialogueMessage(owner, conversation, original, UUID.randomUUID(),
+                "stale", meta)).isFalse();
+        assertThat(conversations.messages(owner, conversation, 10)).extracting(ConversationRepository.Message::content)
+                .containsExactly("draft", "change", "updated");
+    }
+
     private void append(String token, String id, String role, String content) throws Exception {
         mvc.perform(post("/api/conversations/" + id + "/messages")
                         .header("Authorization", "Bearer " + token)
@@ -72,6 +96,20 @@ class ConversationTest {
                         .content(objectMapper.writeValueAsString(
                                 java.util.Map.of("role", role, "content", content))))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void dialogueHistoryKeepsFullMessagesAcrossTheOldRowLimit() throws Exception {
+        UUID ownerId = UUID.randomUUID();
+        UUID conversation = UUID.fromString(createConversation(login(ownerId)));
+        String content = "完整讲解".repeat(1200);
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update("""
+                insert into app.conversation_messages (id, conversation_id, owner_id, role, content)
+                select gen_random_uuid(), ?, ?, 'agent', ? from generate_series(1, 40)
+                """, conversation, ownerId, content));
+        assertThat(conversations.messagesForDialogue(ownerId, conversation))
+                .hasSize(40)
+                .allSatisfy(message -> assertThat(message.content()).isEqualTo(content));
     }
 
     @Test

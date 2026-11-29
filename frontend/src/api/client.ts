@@ -57,11 +57,65 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return parsed as T;
 }
 
-export const respondToDialogue = (text: string, conversationId?: string) =>
-  api<{ action: 'reply'; answer: string } | { action: 'study'; goal: string }>('/api/conversations/respond', {
+export type DialogueStage = 'planner' | 'node' | 'compression';
+export type HarnessCall = {
+  role: DialogueStage;
+  status: string;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens?: number | null;
+  context: {
+    budget: number;
+    system_tokens: number;
+    context_tokens: number;
+    history_tokens: number;
+    history_truncated?: boolean;
+    intent_revision?: { version: number };
+    node_understanding?: {
+      read_version?: number;
+      saved_version?: number;
+      status?: 'saved' | 'conflict' | 'degraded';
+    };
+    memory?: {
+      status: 'idle' | 'compacted' | 'degraded';
+      compacted_messages?: number;
+      recalled_message_ids?: string[];
+    };
+  };
+};
+
+type DialogueReply = (
+  { action: 'reply'; answer: string } | { action: 'study'; goal: string; studyHandoffId?: string }
+) & { usage?: HarnessCall[] };
+
+export async function respondToDialogue(text: string, conversationId: string | undefined,
+                                        onStage: (stage: DialogueStage) => void): Promise<DialogueReply> {
+  const token = getToken();
+  const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
+  if (token !== null) headers.set('Authorization', `Bearer ${token}`);
+  const response = await fetch('/api/conversations/respond/stream', {
     method: 'POST',
+    headers,
     body: JSON.stringify({ text, conversationId }),
   });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({})) as { code?: string; message?: string };
+    throw new ApiRequestError(response.status, error.code ?? 'DIALOGUE_UNAVAILABLE',
+      error.message ?? '对话服务暂时不可用，请稍后重试');
+  }
+  let reply: DialogueReply | undefined;
+  await readEventStream(response, (event, data) => {
+    const payload: unknown = JSON.parse(data);
+    if (event === 'stage' && (payload === 'planner' || payload === 'node' || payload === 'compression')) onStage(payload);
+    if (event === 'done') reply = payload as DialogueReply;
+    if (event === 'error') {
+      const error = payload as { code: string; message: string; status?: number };
+      throw new ApiRequestError(error.status ?? 503, error.code, error.message);
+    }
+  });
+  if (reply === undefined) throw new Error('对话连接已中断，请重试');
+  return reply;
+}
 
 // ---------- 类型 ----------
 
@@ -208,41 +262,50 @@ export async function teachStream(
     throw new ApiRequestError(response.status, 'STREAM_FAILED', `HTTP ${response.status}`);
   }
 
+  await readEventStream(response, (event, data) => handleTeachEvent(event, data, handlers));
+}
+
+async function readEventStream(response: Response, onEvent: (event: string, data: string) => void) {
+  if (response.body === null) throw new Error('服务没有返回流式响应');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
 
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    let boundary = buffer.indexOf('\n\n');
-    while (boundary >= 0) {
-      handleBlock(buffer.slice(0, boundary), handlers);
-      buffer = buffer.slice(boundary + 2);
-      boundary = buffer.indexOf('\n\n');
+      let boundary = /\r?\n\r?\n/.exec(buffer);
+      while (boundary !== null) {
+        handleBlock(buffer.slice(0, boundary.index), onEvent);
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+        boundary = /\r?\n\r?\n/.exec(buffer);
+      }
     }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
 }
 
-function handleBlock(block: string, handlers: TeachStreamHandlers): void {
+function handleBlock(block: string, onEvent: (event: string, data: string) => void): void {
   let event = 'message';
   const dataLines: string[] = [];
-  for (const line of block.split('\n')) {
+  for (const line of block.split(/\r?\n/)) {
     if (line.startsWith('event:')) {
       event = line.slice(6).trim();
     } else if (line.startsWith('data:')) {
       dataLines.push(line.slice(5).trim());
     }
   }
-  if (dataLines.length === 0) {
-    return;
-  }
+  if (dataLines.length > 0) onEvent(event, dataLines.join('\n'));
+}
+
+function handleTeachEvent(event: string, data: string, handlers: TeachStreamHandlers): void {
   try {
-    const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    const payload = JSON.parse(data) as Record<string, unknown>;
     if (event === 'audit') {
       const list = (payload.suspected as { name?: string; why?: string }[] | undefined) ?? [];
       handlers.onAudit?.(
@@ -328,7 +391,8 @@ export const adoptNote = (noteId: string) =>
   }>(`/api/notes/${noteId}/adopt`, { method: 'POST' });
 
 /** 追问：答疑不改变学习状态。 */
-export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = 'brief', conversationId?: string) =>
+export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = 'brief', conversationId?: string,
+                    sourceMessageId?: string) =>
   api<{
     termId: string;
     status: string;
@@ -337,11 +401,12 @@ export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = '
     mode: string;
     warnings?: string[];
     expandedPrerequisite?: string;
+    nodeCorrectionVersion?: number;
     materials?: string[];
     materialReferences?: NoteReference[];
   }>(
     `/api/terms/${termId}/ask`,
-    { method: 'POST', body: JSON.stringify({ question, style: mode, conversationId }) },
+    { method: 'POST', body: JSON.stringify({ question, style: mode, conversationId, sourceMessageId }) },
   );
 
 /** 自认掌握：判定未通过时，用户宣布自己会了（证据标记 self）。 */
@@ -361,13 +426,14 @@ export type Plan = {
   edges: PlanEdge[];
   order: string[];
   rationale: string;
+  studyHandoffId?: string;
 };
 
 /** 让 Agent 规划一条学习路径（不落库）。 */
-export const proposeGoal = (goal: string, conversationId?: string) =>
+export const proposeGoal = (goal: string, conversationId?: string, studyHandoffId?: string) =>
   api<{ goal: string; plan: Plan }>('/api/goals/propose', {
     method: 'POST',
-    body: JSON.stringify({ goal, conversationId }),
+    body: JSON.stringify({ goal, conversationId, studyHandoffId }),
   });
 
 /** 你点头后落库：建节点、建计划边、自动入队。 */
@@ -531,14 +597,17 @@ export type NoteSearchHit = Pick<NoteItem, 'id' | 'title' | 'source' | 'updatedA
 };
 
 /** 语义检索自己的笔记 */
-export const searchNotes = (q: string, limit = 5) =>
+export const searchNotes = (q: string, limit = 5, agentOnly = false) =>
   api<{ items: NoteSearchHit[]; total: number }>(
-    `/api/notes/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    `/api/notes/search?q=${encodeURIComponent(q)}&limit=${limit}${agentOnly ? '&agentGenerated=true' : ''}`,
   );
 
 export const getNote = (id: string) => api<NoteItem>(`/api/notes/${id}`);
 
-export const listNotes = (filter?: { notebookId?: string; unfiled?: boolean }) => {
+export const deleteNote = (id: string) =>
+  api<{ ok: boolean }>(`/api/notes/${id}`, { method: 'DELETE' });
+
+export const listNotes = (filter?: { notebookId?: string; unfiled?: boolean; agentGenerated?: boolean }) => {
   const params = new URLSearchParams();
   if (filter?.notebookId !== undefined) {
     params.set('notebookId', filter.notebookId);
@@ -546,12 +615,15 @@ export const listNotes = (filter?: { notebookId?: string; unfiled?: boolean }) =
   if (filter?.unfiled === true) {
     params.set('unfiled', 'true');
   }
+  if (filter?.agentGenerated === true) {
+    params.set('agentGenerated', 'true');
+  }
   const qs = params.toString();
   return api<{ items: NoteItem[]; total: number }>(`/api/notes${qs === '' ? '' : `?${qs}`}`);
 };
 
 export const listNotebooks = () =>
-  api<{ items: Notebook[]; unfiledCount: number }>('/api/notebooks');
+  api<{ items: Notebook[]; unfiledCount: number; agentCount?: number }>('/api/notebooks');
 
 export const createNotebook = (name: string) =>
   api<Notebook>('/api/notebooks', { method: 'POST', body: JSON.stringify({ name }) });

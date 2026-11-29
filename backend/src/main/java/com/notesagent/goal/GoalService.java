@@ -1,6 +1,10 @@
 package com.notesagent.goal;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
+import com.notesagent.chat.ConversationRepository;
 import com.notesagent.terms.EdgeRepository;
 import com.notesagent.terms.Term;
 import com.notesagent.terms.TermIntakeService;
@@ -42,22 +46,38 @@ public class GoalService {
     private final EdgeRepository edges;
     private final TermIntakeService intake;
     private final com.notesagent.retrieval.MaterialService materials;
+    private final ConversationRepository conversations;
+    private final ObjectMapper mapper;
 
     public GoalService(PlanPort planPort, TermRepository terms, EdgeRepository edges,
-                       TermIntakeService intake, com.notesagent.retrieval.MaterialService materials) {
+                       TermIntakeService intake, com.notesagent.retrieval.MaterialService materials,
+                       ConversationRepository conversations, ObjectMapper mapper) {
         this.planPort = planPort;
         this.terms = terms;
         this.edges = edges;
         this.intake = intake;
         this.materials = materials;
+        this.conversations = conversations;
+        this.mapper = mapper;
     }
 
     /** 提议一条学习路径（不落库）。goalText 可以是自然语言，规范名由模型给出。 */
-    public PlanPort.Plan propose(String goalText, UUID conversationId) {
+    public PlanPort.Plan propose(String goalText, UUID conversationId, UUID studyHandoffId) {
         UUID ownerId = TenantContext.require();
         String raw = goalText == null ? "" : goalText.trim();
         if (raw.isEmpty()) {
             throw new ApiException(400, "GOAL_REQUIRED", "请给出你想学的知识点");
+        }
+        JsonNode learningIntent = null;
+        if (studyHandoffId != null) {
+            var handoff = conversations.studyHandoff(ownerId, conversationId, studyHandoffId)
+                    .filter(saved -> saved.goal().equals(raw))
+                    .orElseThrow(() -> ApiException.badRequest("STUDY_HANDOFF_INVALID", "学习目标与对话交接记录不匹配。"));
+            try {
+                learningIntent = mapper.readTree(handoff.intentJson());
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException("学习交接记录无法读取", e);
+            }
         }
 
         List<PlanPort.TermRef> existing = new ArrayList<>();
@@ -82,7 +102,7 @@ public class GoalService {
         }
 
         PlanPort.Plan plan = planPort.propose(ownerId, raw, existing, existingEdges,
-                materials.fromConversation(conversationId));
+                materials.fromConversation(conversationId), learningIntent);
         plan = dropMasteredPrerequisites(plan, ownerId);
         validate(plan);
         return plan;

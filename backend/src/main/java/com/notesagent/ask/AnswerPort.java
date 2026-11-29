@@ -1,6 +1,7 @@
 package com.notesagent.ask;
 
 import com.notesagent.retrieval.Material;
+import com.notesagent.study.FormalNodeMemory;
 import java.util.List;
 import java.util.UUID;
 
@@ -11,9 +12,13 @@ import java.util.UUID;
  */
 public interface AnswerPort {
 
-    record Answer(String answer, List<String> newTerms, String lookupPrerequisite) {
+    record Answer(String answer, List<String> newTerms, String lookupPrerequisite, FormalNodeMemory.Correction correction) {
         public Answer(String answer, List<String> newTerms) {
-            this(answer, newTerms, null);
+            this(answer, newTerms, null, null);
+        }
+
+        public Answer(String answer, List<String> newTerms, String lookupPrerequisite) {
+            this(answer, newTerms, lookupPrerequisite, null);
         }
     }
 
@@ -24,7 +29,12 @@ public interface AnswerPort {
     }
 
     record Context(String definition, String explanation, List<Turn> history, List<Material> materials,
-                   com.notesagent.study.TeachingTask teachingTask, PrerequisiteEvidence prerequisite) {
+                   com.notesagent.study.TeachingTask teachingTask, PrerequisiteEvidence prerequisite,
+                   FormalNodeMemory.Understanding nodeUnderstanding) {
+        public Context(String definition, String explanation, List<Turn> history, List<Material> materials,
+                       com.notesagent.study.TeachingTask teachingTask, PrerequisiteEvidence prerequisite) {
+            this(definition, explanation, history, materials, teachingTask, prerequisite, null);
+        }
     }
 
     default Answer ask(UUID ownerId, String termName, String question, int remainingBudget,

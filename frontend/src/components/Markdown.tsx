@@ -80,6 +80,8 @@ function inline(text: string, prefix: string): ReactNode[] {
   return out;
 }
 
+const FENCE = /^\s*(`{3,}|~{3,})([\w-]*)\s*$/;
+const QUOTE = /^ {0,3}> ?/;
 const HEADING = /^#{1,4}\s+/;
 const BULLET = /^\s*[-*]\s+/;
 const ORDERED = /^\s*\d+[.)]\s+/;
@@ -100,6 +102,43 @@ export default function Markdown({ text }: { text: string }) {
       continue;
     }
 
+    const fence = line.match(FENCE);
+    if (fence) {
+      const content: string[] = [];
+      const marker = fence[1];
+      i += 1;
+      while (i < lines.length) {
+        const close = lines[i].trim();
+        if (close.length >= marker.length && [...close].every((char) => char === marker[0])) break;
+        content.push(lines[i++]);
+      }
+      const closed = i < lines.length;
+      if (closed) i += 1;
+      const steps = content.map((step) => step.trim()).filter(Boolean);
+      if (closed && fence[2] === 'flow' && steps.length >= 2 && steps.length <= 8
+          && steps.every((step) => step.length <= 100)) {
+        blocks.push(
+          <ol key={key++} className="md-flow" aria-label="流程步骤">
+            {steps.map((step, index) => (
+              <li key={index}>{inline(step, `flow-${index}`)}</li>
+            ))}
+          </ol>,
+        );
+      } else {
+        blocks.push(<pre key={key++} className="md-code"><code>{content.join('\n')}</code></pre>);
+      }
+      continue;
+    }
+
+    if (QUOTE.test(line)) {
+      const quote: string[] = [];
+      while (i < lines.length && QUOTE.test(lines[i])) {
+        quote.push(lines[i++].replace(QUOTE, ''));
+      }
+      blocks.push(<blockquote key={key++} className="md-quote">{inline(quote.join('\n'), 'quote')}</blockquote>);
+      continue;
+    }
+
     const image = line.match(IMAGE);
     if (image !== null) {
       blocks.push(
@@ -115,7 +154,7 @@ export default function Markdown({ text }: { text: string }) {
       const level = (line.match(/^#+/) ?? ['#'])[0].length;
       const content = line.replace(HEADING, '');
       blocks.push(
-        <p key={key++} className={`md-h md-h${level}`}>
+        <p key={key++} className={`md-h md-h${level}`} role="heading" aria-level={level + 1}>
           {inline(content, `h${key}`)}
         </p>,
       );
@@ -191,6 +230,8 @@ export default function Markdown({ text }: { text: string }) {
     while (
       i < lines.length
       && lines[i].trim() !== ''
+      && !FENCE.test(lines[i])
+      && !QUOTE.test(lines[i])
       && !HEADING.test(lines[i])
       && !BULLET.test(lines[i])
       && !ORDERED.test(lines[i])

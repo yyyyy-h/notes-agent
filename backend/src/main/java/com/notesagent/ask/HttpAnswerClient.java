@@ -3,6 +3,7 @@ package com.notesagent.ask;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
+import com.notesagent.study.FormalNodeMemory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -71,6 +72,7 @@ public class HttpAnswerClient implements AnswerPort {
         if (context.prerequisite() != null) {
             facts.put("prerequisite_evidence", context.prerequisite());
         }
+        if (context.nodeUnderstanding() != null) facts.put("node_understanding", context.nodeUnderstanding());
         var materials = context.materials();
         if (materials != null && !materials.isEmpty()) {
             facts.put("materials", materials.stream()
@@ -104,8 +106,12 @@ public class HttpAnswerClient implements AnswerPort {
             JsonNode payload = root.path("payload");
             List<String> newTerms = new ArrayList<>();
             payload.path("new_terms").forEach(n -> newTerms.add(n.path("name").asText()));
+            JsonNode learned = payload.path("node_correction");
+            var correction = learned.isObject() ? new FormalNodeMemory.Correction(
+                    learned.path("evidence").asText(""), learned.path("understood").asText(""),
+                    learned.path("blocker").asText("")) : null;
             return new Answer(payload.path("answer").asText(""), newTerms,
-                    payload.path("lookup_prerequisite").asText(null));
+                    payload.path("lookup_prerequisite").asText(null), correction);
         } catch (ApiException e) {
             throw e;
         } catch (RestClientResponseException e) {

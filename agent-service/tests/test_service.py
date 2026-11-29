@@ -254,7 +254,7 @@ def test_ask_ok() -> None:
     assert resp.payload is not None
     assert "实体" in resp.payload.answer
     assert resp.trace is not None
-    assert resp.trace.prompt_version == "ask-system-v7"
+    assert resp.trace.prompt_version == "ask-system-v9"
 
 
 def test_ask_prompt_puts_question_in_untrusted_zone() -> None:
@@ -262,6 +262,27 @@ def test_ask_prompt_puts_question_in_untrusted_zone() -> None:
     assert "【Z3 学习者的追问" in user
     assert "具体什么是实体？" in user
     assert "不要" in system  # 约束存在
+
+
+def test_formal_node_correction_requires_an_exact_quote_from_the_current_question():
+    payload = _ask_request().model_dump(mode="json", exclude_none=True)
+    question = "我已经懂共享变量，我卡在何时看到修改。"
+    payload["facts"].update(question=question, node_understanding={
+        "version": 1, "source_message_id": str(uuid.uuid4()),
+        "correction": {"evidence": "我卡在共享变量", "blocker": "旧卡点"},
+    })
+    request = AgentRequest.model_validate(payload)
+    assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
+    for role in ("ask", "proposer"):
+        assert "旧卡点" in service.build_user_prompt(request.model_copy(update={"role": role}))[1]
+    answer = {"answer": "继续解释更新什么时候可见。", "new_terms": [],
+              "node_correction": {"evidence": "我卡在何时看到修改", "understood": "共享变量", "blocker": "可见性"}}
+    result = service.run(request, FakeProvider([json.dumps(answer)]))
+    assert result.payload.node_correction.blocker == "可见性"
+    answer["node_correction"]["evidence"] = "我卡在共享变量"
+    result = service.run(request, FakeProvider([json.dumps(answer)]))
+    assert result.status == "ok"
+    assert result.payload.node_correction is None
 
 
 def test_ask_can_request_one_prerequisite_and_use_the_result() -> None:
@@ -310,22 +331,44 @@ def test_ask_prompt_carries_the_previous_explanation_and_recent_dialogue() -> No
         "teaching_task": {
             "goal": "原子计数器", "why": "理解竞争时的更新",
             "focus": "更新失败后重新读取", "nextUse": "计数器的重试循环",
+            "learningIntent": {
+                "originalQuestion": "为什么两个线程会漏掉一次更新？",
+                "requestEvidence": "从基础系统学一下",
+                "confusion": "读和写之间的更新",
+                "version": 2,
+            },
         },
         "recent_turns": [{"role": "you", "text": "为什么要比较？"},
                          {"role": "agent", "text": "因为共享值可能变了。"}],
     })
     request = AgentRequest.model_validate(payload)
+    assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
     _, user = service.build_user_prompt(request)
     assert "当前教学上下文 JSON（参考数据）" in user
     assert "第②步比较当前值和预期值。" in user
     assert '"id": "step-2"' in user
     assert "计数器的重试循环" in user
+    assert "读和写之间的更新" in user
     assert user.index("为什么要比较？") < user.index("因为共享值可能变了。")
     assert service.run(request, FakeProvider([GOOD_ANSWER])).status == "ok"
     payload["facts"]["teaching_task"].update(goal="无锁队列", focus="更新共享引用", nextUse="发布新节点")
     _, other = service.build_user_prompt(AgentRequest.model_validate(payload))
     assert "发布新节点" in other
     assert "计数器的重试循环" not in other
+
+
+def test_formal_plan_prompt_uses_the_handoff_intent():
+    request = AgentRequest.model_validate({
+        "request_id": str(uuid.uuid4()), "role": "plan",
+        "facts": {"term": {"name": "线程可见性"}, "learning_intent": {
+            "originalQuestion": "另一个线程什么时候才会看到修改？", "requestEvidence": "我想系统学这个",
+            "confusion": "共享变量和看见修改的区别", "revisionId": str(uuid.uuid4()), "version": 2,
+        }},
+    })
+    assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
+    _, prompt = service.build_user_prompt(request)
+    assert "共享变量和看见修改的区别" in prompt
+    assert '"version": 2' in prompt
 
 
 def test_ask_rejects_too_many_new_terms() -> None:

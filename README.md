@@ -134,4 +134,5 @@ docker compose --env-file .env.docker run --rm --no-deps -T agent python -m app.
 ## 延伸阅读
 
 - [现行教学与持久层架构](docs/09-教学Agent与持久层架构.md)涵盖服务边界、状态迁移、上下文及评测。
+- [Agent Harness 架构](docs/10-Agent-Harness架构.md)记录运行层职责、选定的历史压缩方案，以及工具、插件和 Skill 的接入设计。
 - [决策台账](docs/00-决策台账.md)和 [早期架构提案](docs/02-架构提案-1A.md)保留历史设计。

@@ -47,11 +47,37 @@ class RecentTurn(BaseModel):
     text: str = Field(min_length=1, max_length=800)
 
 
+class LearningIntent(BaseModel):
+    originalQuestion: str = Field(max_length=2000)
+    intent: str = Field(default="", max_length=300)
+    tension: str = Field(default="", max_length=300)
+    confusion: str = Field(default="", max_length=300)
+    outcome: str = Field(default="", max_length=300)
+    evidence: str = Field(default="", max_length=200)
+    requestEvidence: str = Field(max_length=200)
+    revisionId: uuid.UUID | None = None
+    sourceMessageId: uuid.UUID | None = None
+    version: int | None = Field(default=None, ge=1)
+
+
 class TeachingTask(BaseModel):
     goal: str = Field(max_length=200)
     why: str = Field(max_length=300)
     focus: str = Field(max_length=300)
     nextUse: str = Field(max_length=300)
+    learningIntent: LearningIntent | None = None
+
+
+class NodeCorrection(BaseModel):
+    evidence: str = Field(min_length=2, max_length=200, pattern=r"\S")
+    understood: str = Field(default="", max_length=300)
+    blocker: str = Field(min_length=1, max_length=300, pattern=r"\S")
+
+
+class NodeUnderstanding(BaseModel):
+    version: int = Field(ge=1)
+    source_message_id: uuid.UUID
+    correction: NodeCorrection
 
 
 class MechanismStep(BaseModel):
@@ -77,6 +103,8 @@ class Facts(BaseModel):
     question: str | None = Field(default=None, max_length=2000)
     recent_turns: list[RecentTurn] = Field(default_factory=list, max_length=8)
     teaching_task: TeachingTask | None = None
+    learning_intent: LearningIntent | None = None
+    node_understanding: NodeUnderstanding | None = None
     mechanism_steps: list[MechanismStep] = Field(default_factory=list, max_length=6)
     prerequisite_evidence: PrerequisiteEvidence | None = None
     revision_feedback: str | None = Field(default=None, max_length=2000)
@@ -151,6 +179,7 @@ class Answer(BaseModel):
     new_terms: list[DeclaredTerm] = Field(default_factory=list, max_length=2)
     lookup_prerequisite: str | None = Field(default=None, min_length=1, max_length=100)
     learning_diagnosis: LearningDiagnosis | None = None
+    node_correction: NodeCorrection | None = None
 
 
 class SuspectedTerm(BaseModel):

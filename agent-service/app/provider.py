@@ -17,6 +17,7 @@ class Completion:
     text: str
     tokens_in: int = 0
     tokens_out: int = 0
+    cached_tokens: int | None = None
 
 
 class LlmProvider(Protocol):
@@ -89,4 +90,5 @@ class DeepSeekProvider:
             text=text,
             tokens_in=int(usage.get("prompt_tokens", 0)),
             tokens_out=int(usage.get("completion_tokens", 0)),
+            cached_tokens=usage.get("prompt_cache_hit_tokens", (usage.get("prompt_tokens_details") or {}).get("cached_tokens")),
         )

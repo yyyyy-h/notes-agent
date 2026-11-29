@@ -1,11 +1,11 @@
 """Shared execution, repair and request tracing for the conversational agents."""
 
 from dataclasses import dataclass
-import json
 from time import monotonic
 from typing import Callable, TypeVar
 from uuid import UUID, uuid4
 
+from .context_budget import prepare_input
 from .prompts import _read
 from .provider import LlmProvider, LlmUnavailable
 
@@ -22,26 +22,36 @@ class Invocation:
     tokens_in: int
     tokens_out: int
     status: str
+    cached_tokens: int | None
+    context: dict
 
 
 class Harness:
-    def __init__(self, provider: LlmProvider, request_id: UUID | None = None):
+    def __init__(self, provider: LlmProvider, request_id: UUID | None = None,
+                 on_stage: Callable[[str], None] | None = None):
         self.provider = provider
         self.request_id = request_id or uuid4()
         self.invocations: list[Invocation] = []
         self.outcome = "failed"
+        self.on_stage = on_stage
 
-    def invoke(self, role: str, version: str, context: dict, parse: Callable[[str], T]) -> T:
+    def invoke(self, role: str, version: str, context: dict, parse: Callable[[str], T],
+               *, memory_trace: dict | None = None) -> T:
+        if self.on_stage is not None:
+            self.on_stage(role)
         prompt = _read(version)
         for attempt in range(2):
             request = context if attempt == 0 else {
                 **context, "format_feedback": "上次未通过输出契约。严格按系统要求返回所有必需字段及正确类型。",
             }
+            user, breakdown = prepare_input(prompt, request)
+            if memory_trace:
+                breakdown["memory"] = memory_trace
             start = monotonic()
             status = "unavailable"
             completion = None
             try:
-                completion = self.provider.complete(prompt, json.dumps(request, ensure_ascii=False))
+                completion = self.provider.complete(prompt, user)
                 status = "invalid"
                 result = parse(completion.text)
                 status = "ok"
@@ -53,5 +63,6 @@ class Harness:
                 self.invocations.append(Invocation(
                     role, version, self.provider.model, attempt, int((monotonic() - start) * 1000),
                     completion.tokens_in if completion else 0, completion.tokens_out if completion else 0, status,
+                    completion.cached_tokens if completion else None, breakdown,
                 ))
         raise LlmUnavailable("输出契约修复未完成")

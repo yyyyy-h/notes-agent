@@ -3,7 +3,6 @@ package com.notesagent.graph;
 import com.notesagent.embedding.EmbeddingService;
 import com.notesagent.embedding.TermEmbeddingRepository;
 import com.notesagent.terms.EdgeRepository;
-import com.notesagent.terms.Term;
 import com.notesagent.terms.TermRepository;
 import com.notesagent.tenant.TenantContext;
 import java.util.ArrayList;
@@ -41,24 +40,19 @@ public class GraphService {
 
         Map<UUID, String> display = new LinkedHashMap<>();
         List<Map<String, Object>> nodes = new ArrayList<>();
-        Map<UUID, String> statusById = new LinkedHashMap<>();
-        for (Term t : terms.list(ownerId, 500)) {
-            String name = t.names().stream().filter(Term.Name::canonical)
-                    .map(Term.Name::display).findFirst().orElse(null);
-            if (name == null) {
-                continue;
-            }
-            display.put(t.id(), name);
-            statusById.put(t.id(), t.status());
-            Map<String, Object> n = new LinkedHashMap<>();
-            n.put("id", t.id().toString());
-            n.put("name", name);
-            n.put("status", t.status());
-            nodes.add(n);
+        for (TermRepository.CanonicalTerm term : terms.listCanonicalTerms(ownerId)) {
+            display.put(term.id(), term.name());
+            Map<String, Object> node = new LinkedHashMap<>();
+            node.put("id", term.id().toString());
+            node.put("name", term.name());
+            node.put("status", term.status());
+            nodes.add(node);
         }
 
-        // 语义布局：有向量的节点按 PCA 投到二维，让相似的挨在一起
-        applySemanticLayout(ownerId, nodes);
+        // Keep the semantic projection bounded while returning every active term.
+        if (nodes.size() <= 500) {
+            applySemanticLayout(ownerId, nodes);
+        }
 
         List<Map<String, Object>> edgesOut = new ArrayList<>();
         for (String layer : List.of("plan", "knowledge")) {
@@ -80,7 +74,7 @@ public class GraphService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("nodes", nodes);
         body.put("edges", edgesOut);
-        body.put("layout", "semantic");
+        body.put("layout", nodes.stream().anyMatch(node -> node.containsKey("x")) ? "semantic" : "dependency");
         body.put("canvas", Map.of(
                 "width", SemanticLayout.CANVAS_W,
                 "height", SemanticLayout.CANVAS_H,

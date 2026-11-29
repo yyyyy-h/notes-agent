@@ -2,8 +2,10 @@ package com.notesagent.chat;
 
 import com.notesagent.tenant.TenantAwareJdbc;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /** 会话与消息的读写（全部走 TenantAwareJdbc，RLS 生效）。 */
@@ -144,15 +146,66 @@ public class ConversationRepository {
     public void appendMessage(UUID ownerId, UUID conversationId, UUID id, String role,
                               String content, String metaJson) {
         tenantJdbc.inTenant(ownerId, jdbc -> {
-            jdbc.update(
-                    "insert into app.conversation_messages "
-                            + "(id, conversation_id, owner_id, role, content, meta) "
-                            + "values (?, ?, ?, ?, ?, cast(? as jsonb))",
-                    id, conversationId, ownerId, role, content, metaJson);
-            jdbc.update("update app.conversations set updated_at = now() "
-                    + "where id = ? and owner_id = ?", conversationId, ownerId);
+            insertMessage(jdbc, ownerId, conversationId, id, role, content, metaJson);
             return null;
         });
+    }
+
+    public boolean appendDialogueMessage(UUID ownerId, UUID conversationId, UUID expectedCheckpoint,
+                                         UUID id, String content, String metaJson) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> {
+            if (!matchesDialogueCheckpoint(jdbc, ownerId, conversationId, expectedCheckpoint)) return false;
+            insertMessage(jdbc, ownerId, conversationId, id, "agent", content, metaJson);
+            return true;
+        });
+    }
+
+    public record StudyHandoff(String goal, String intentJson) {
+    }
+
+    public boolean saveStudyHandoff(UUID ownerId, UUID conversationId, UUID expectedCheckpoint,
+                                    UUID id, String goal, String intentJson) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> {
+            if (!matchesDialogueCheckpoint(jdbc, ownerId, conversationId, expectedCheckpoint)) return false;
+            jdbc.update("""
+                    insert into app.study_intent_handoffs (id, owner_id, conversation_id, goal, intent)
+                    values (?, ?, ?, ?, cast(? as jsonb))
+                    """, id, ownerId, conversationId, goal, intentJson);
+            return true;
+        });
+    }
+
+    public Optional<StudyHandoff> studyHandoff(UUID ownerId, UUID conversationId, UUID id) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
+                select goal, intent::text from app.study_intent_handoffs
+                where id = ? and owner_id = ? and conversation_id = ?
+                """, (rs, i) -> new StudyHandoff(rs.getString(1), rs.getString(2)),
+                id, ownerId, conversationId).stream().findFirst());
+    }
+
+    private boolean matchesDialogueCheckpoint(JdbcTemplate jdbc, UUID ownerId, UUID conversationId,
+                                             UUID expectedCheckpoint) {
+        if (jdbc.query("select id from app.conversations where id = ? and owner_id = ? for update",
+                (rs, i) -> rs.getObject(1, UUID.class), conversationId, ownerId).isEmpty()) return false;
+        UUID current = jdbc.query("""
+                    select id from app.conversation_messages
+                    where conversation_id = ? and owner_id = ?
+                      and ((role = 'agent' and jsonb_typeof(meta->'discussion') = 'object')
+                        or (role = 'plan' and meta->>'state' = 'done'))
+                    order by created_at desc, id desc limit 1
+                    """, (rs, i) -> rs.getObject(1, UUID.class), conversationId, ownerId)
+                .stream().findFirst().orElse(null);
+        return Objects.equals(current, expectedCheckpoint);
+    }
+
+    private void insertMessage(JdbcTemplate jdbc, UUID ownerId, UUID conversationId, UUID id, String role,
+                               String content, String metaJson) {
+        jdbc.update("""
+                insert into app.conversation_messages (id, conversation_id, owner_id, role, content, meta)
+                values (?, ?, ?, ?, ?, cast(? as jsonb))
+                """, id, conversationId, ownerId, role, content, metaJson);
+        jdbc.update("update app.conversations set updated_at = now() where id = ? and owner_id = ?",
+                conversationId, ownerId);
     }
 
     public record StudyState(UUID sessionId, UUID recitationId) {
@@ -199,6 +252,25 @@ public class ConversationRepository {
                         rs.getString("meta"),
                         rs.getTimestamp("created_at").toInstant().toString()),
                 conversationId, ownerId, limit));
+    }
+
+    /** Transport guard for dialogue. The Python Harness applies the model-token budget. */
+    public List<Message> messagesForDialogue(UUID ownerId, UUID conversationId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
+                select id, role, content, meta::text as meta, created_at from (
+                    select id, role, content, meta, created_at,
+                           sum(octet_length(content) + coalesce(octet_length(meta::text), 0) + 64)
+                               over (order by created_at desc, id desc) as bytes
+                    from app.conversation_messages
+                    where conversation_id = ? and owner_id = ? and role in ('you', 'agent', 'plan')
+                ) history
+                where bytes <= ?
+                order by created_at, id
+                """,
+                (rs, i) -> new Message(rs.getObject("id", UUID.class), rs.getString("role"),
+                        rs.getString("content"), rs.getString("meta"),
+                        rs.getTimestamp("created_at").toInstant().toString()),
+                conversationId, ownerId, 16 * 1024 * 1024));
     }
 
     public Optional<String> lessonExplanation(UUID ownerId, UUID conversationId, UUID termId) {

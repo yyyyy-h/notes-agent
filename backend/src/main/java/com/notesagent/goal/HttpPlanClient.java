@@ -50,6 +50,12 @@ public class HttpPlanClient implements PlanPort {
     @Override
     public Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms,
                         List<EdgeRef> existingEdges, List<com.notesagent.retrieval.Material> materials) {
+        return propose(ownerId, goal, existingTerms, existingEdges, materials, null);
+    }
+
+    @Override
+    public Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms, List<EdgeRef> existingEdges,
+                        List<com.notesagent.retrieval.Material> materials, JsonNode learningIntent) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("request_id", UUID.randomUUID().toString());
         body.put("role", "plan");
@@ -58,6 +64,7 @@ public class HttpPlanClient implements PlanPort {
         facts.put("term", Map.of("name", goal));
         facts.put("anchors", existingTerms.stream().limit(32)
                 .map(t -> Map.of("name", t.name(), "status", t.status())).toList());
+        if (learningIntent != null) facts.put("learning_intent", learningIntent);
         if (!materials.isEmpty()) {
             facts.put("materials", materials.stream()
                     .map(m -> Map.of("source", m.source(), "text", m.text(), "score", m.score()))

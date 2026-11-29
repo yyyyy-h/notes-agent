@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
 import com.notesagent.support.PostgresTestContainer;
+import com.notesagent.tenant.TenantAwareJdbc;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -53,6 +54,9 @@ class TermModelTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private TenantAwareJdbc tenantJdbc;
+
     // ---------- helpers ----------
 
     private String newUsername(String prefix) {
@@ -60,7 +64,11 @@ class TermModelTest {
     }
 
     private String login(String username) throws Exception {
-        users.insert(UUID.randomUUID(), username, hasher.hash(PASSWORD));
+        return login(username, UUID.randomUUID());
+    }
+
+    private String login(String username, UUID ownerId) throws Exception {
+        users.insert(ownerId, username, hasher.hash(PASSWORD));
         MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, PASSWORD)))
                 .andExpect(status().isOk())
@@ -85,6 +93,25 @@ class TermModelTest {
                         .content("{\"fromTermId\":\"%s\",\"toTermId\":\"%s\",\"type\":\"%s\"}"
                                 .formatted(from, to, type)))
                 .andReturn();
+    }
+
+    @Test
+    void graphReturnsMoreThanFiveHundredNodes() throws Exception {
+        UUID ownerId = UUID.randomUUID();
+        String token = login(newUsername("large_graph"), ownerId);
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update("""
+                with inserted as (
+                    insert into app.terms (id, owner_id)
+                    select gen_random_uuid(), ? from generate_series(1, 501)
+                    returning id, owner_id
+                )
+                insert into app.term_names (id, owner_id, term_id, name_key, display, kind, normalizer_version)
+                select gen_random_uuid(), owner_id, id, id::text, id::text, 'canonical', 1 from inserted
+                """, ownerId));
+        mvc.perform(get("/api/graph").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nodes.length()").value(501))
+                .andExpect(jsonPath("$.layout").value("dependency"));
     }
 
     // ---------- 术语与名称 ----------

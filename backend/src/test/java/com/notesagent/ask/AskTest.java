@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
+import com.notesagent.chat.ConversationRepository;
 import com.notesagent.support.PostgresTestContainer;
 import java.util.List;
 import java.util.UUID;
@@ -91,10 +92,16 @@ class AskTest {
     private ObjectMapper objectMapper;
     @Autowired
     private StubAnswer stub;
+    @Autowired
+    private ConversationRepository conversations;
 
     private String login() throws Exception {
+        return login(UUID.randomUUID());
+    }
+
+    private String login(UUID owner) throws Exception {
         String username = "ak_" + UUID.randomUUID().toString().substring(0, 8);
-        users.insert(UUID.randomUUID(), username, hasher.hash(PASSWORD));
+        users.insert(owner, username, hasher.hash(PASSWORD));
         MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, PASSWORD)))
                 .andExpect(status().isOk()).andReturn();
@@ -139,11 +146,16 @@ class AskTest {
 
     @Test
     void explainsFollowUpsWithOwnedConversationContext() throws Exception {
-        String token = login();
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
         String term = explainedTerm(token, "上下文测试");
         MvcResult created = mvc.perform(post("/api/conversations").header("Authorization", "Bearer " + token)
                 .contentType(APPLICATION_JSON).content("{}")).andExpect(status().isOk()).andReturn();
         String conversation = objectMapper.readTree(created.getResponse().getContentAsString()).path("id").asText();
+        UUID handoff = UUID.randomUUID();
+        String intent = "{\"originalQuestion\":\"为什么会漏加\",\"requestEvidence\":\"想系统学习\",\"version\":2}";
+        assertThat(conversations.saveStudyHandoff(owner, UUID.fromString(conversation), null, handoff,
+                "计数器", intent)).isTrue();
         var session = mvc.perform(post("/api/sessions").header("Authorization", "Bearer " + token)
                 .contentType(APPLICATION_JSON).content("""
                         {"targetTermId":"%s"}
@@ -151,9 +163,9 @@ class AskTest {
         String sessionId = objectMapper.readTree(session.getResponse().getContentAsString()).path("sessionId").asText();
         var plan = mvc.perform(post("/api/conversations/" + conversation + "/messages")
                 .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON).content("""
-                        {"role":"plan","content":"测试路径","meta":{"state":"pending","plan":{"goal":"计数器",
+                        {"role":"plan","content":"测试路径","meta":{"state":"pending","plan":{"goal":"计数器","studyHandoffId":"%s",
                          "nodes":[{"name":"上下文测试","why":"先理解比较","focus":"失败后重读","nextUse":"重试循环"}]}}}
-                        """)).andExpect(status().isOk()).andReturn();
+                        """.formatted(handoff))).andExpect(status().isOk()).andReturn();
         String messageId = objectMapper.readTree(plan.getResponse().getContentAsString()).path("id").asText();
         mvc.perform(patch("/api/conversations/" + conversation + "/messages/" + messageId + "/plan-state")
                 .header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
@@ -172,8 +184,36 @@ class AskTest {
                 .contentType(APPLICATION_JSON).content(request)).andExpect(status().isOk());
         assertThat(stub.lastContext.explanation()).isEqualTo("先比较预期值");
         assertThat(stub.lastContext.teachingTask()).isEqualTo(
-                new com.notesagent.study.TeachingTask("计数器", "先理解比较", "失败后重读", "重试循环"));
+                new com.notesagent.study.TeachingTask("计数器", "先理解比较", "失败后重读", "重试循环",
+                        objectMapper.readTree(intent)));
         assertThat(stub.lastContext.history()).containsExactly(new AnswerPort.Turn("agent", "先比较预期值"));
+        UUID source = UUID.randomUUID();
+        UUID conversationKey = UUID.fromString(conversation);
+        String correction = "我懂共享变量，卡的是何时看到修改";
+        conversations.appendMessage(owner, conversationKey, source, "you", "问：" + correction, null);
+        String correctionRequest = """
+                {"question":"%s","conversationId":"%s","sourceMessageId":"%s"}
+                """.formatted(correction, conversation, source);
+        var previousResponse = stub.next;
+        stub.next = new AnswerPort.Answer("沿着可见性继续解释。", List.of(), null,
+                new com.notesagent.study.FormalNodeMemory.Correction(correction, "共享变量", "可见性"));
+        try {
+            mvc.perform(post("/api/terms/" + term + "/ask").header("Authorization", "Bearer " + token)
+                    .contentType(APPLICATION_JSON).content(correctionRequest))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.nodeCorrectionVersion").value(1));
+            mvc.perform(post("/api/terms/" + term + "/ask").header("Authorization", "Bearer " + token)
+                    .contentType(APPLICATION_JSON).content(correctionRequest))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.nodeCorrectionVersion").doesNotExist());
+        } finally {
+            stub.next = previousResponse;
+        }
+        mvc.perform(post("/api/terms/" + term + "/ask").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content(request)).andExpect(status().isOk());
+        assertThat(stub.lastContext.nodeUnderstanding().correction().blocker()).isEqualTo("可见性");
+        String anotherNode = explainedTerm(token, "同一会话里的另一个术语");
+        mvc.perform(post("/api/terms/" + anotherNode + "/ask").header("Authorization", "Bearer " + token)
+                .contentType(APPLICATION_JSON).content(request)).andExpect(status().isOk());
+        assertThat(stub.lastContext.nodeUnderstanding()).isNull();
 
         String otherToken = login();
         String otherTerm = explainedTerm(otherToken, "另一个账号的术语");

@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/goals")
 public class GoalController {
 
-    public record ProposeRequest(@NotBlank @Size(max = 200) String goal, UUID conversationId) {
+    public record ProposeRequest(@NotBlank @Size(max = 200) String goal, UUID conversationId, UUID studyHandoffId) {
     }
 
     public record PlanBody(
@@ -29,7 +29,8 @@ public class GoalController {
             List<NodeBody> nodes,
             List<EdgeBody> edges,
             List<String> order,
-            String rationale) {
+            String rationale,
+            UUID studyHandoffId) {
     }
 
     public record NodeBody(String name, String status, String why, String focus, String nextUse) {
@@ -49,10 +50,12 @@ public class GoalController {
 
     @PostMapping("/propose")
     public Map<String, Object> propose(@jakarta.validation.Valid @RequestBody ProposeRequest request) {
-        PlanPort.Plan plan = goals.propose(request.goal(), request.conversationId());
+        PlanPort.Plan plan = goals.propose(request.goal(), request.conversationId(), request.studyHandoffId());
+        var payload = new java.util.LinkedHashMap<>(toJson(plan));
+        if (request.studyHandoffId() != null) payload.put("studyHandoffId", request.studyHandoffId());
         return Map.of(
                 "goal", request.goal(),
-                "plan", toJson(plan));
+                "plan", payload);
     }
 
     @PostMapping("/apply")

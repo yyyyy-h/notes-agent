@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   createNote,
   createNotebook,
+  deleteNote,
   deleteNotebook,
   getNote,
   listNotebooks,
@@ -33,7 +34,7 @@ function NoteTimestamp({ value }: { value: string }) {
 }
 
 /** 当前选中的"柜子"：全部 / 未分类 / 某个笔记本。 */
-type Filter = { kind: 'all' } | { kind: 'unfiled' } | { kind: 'notebook'; id: string };
+type Filter = { kind: 'all' } | { kind: 'unfiled' } | { kind: 'agent' } | { kind: 'notebook'; id: string };
 
 /** 把富文本正文压成一行摘要（列表里显示）。 */
 function snippet(body: string, limit = 80): string {
@@ -61,6 +62,12 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
   const [creatingNotebook, setCreatingNotebook] = useState(false);
   const addNotebookButton = useRef<HTMLButtonElement>(null);
   const [unfiledCount, setUnfiledCount] = useState(0);
+  const [agentCount, setAgentCount] = useState(0);
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const [deleteTarget, setDeleteTarget] = useState<NoteItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deletedNotes = useRef(new Set<string>());
+  const listRequest = useRef(0);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [filter, setFilter] = useState<Filter>({ kind: 'all' });
   const [selectedId, setSelectedId] = useState(initialNoteId);
@@ -102,6 +109,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
   }, [showContent]);
 
   async function reload() {
+    const request = ++listRequest.current;
     try {
       const [nb, list] = await Promise.all([
         listNotebooks(),
@@ -110,12 +118,14 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
             ? { notebookId: filter.id }
             : filter.kind === 'unfiled'
               ? { unfiled: true }
-              : undefined,
+              : filter.kind === 'agent' ? { agentGenerated: true } : undefined,
         ),
       ]);
+      if (request !== listRequest.current) return;
       setNotebooks(nb.items);
       setUnfiledCount(nb.unfiledCount);
-      setNotes(list.items);
+      setAgentCount(nb.agentCount ?? 0);
+      setNotes(list.items.filter((note) => !deletedNotes.current.has(note.id)));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -124,28 +134,35 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
   useEffect(() => {
     void reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter]);
+  }, [filter, reloadVersion]);
 
   // 语义搜索（和 RAG 用同一套向量）
   useEffect(() => {
     if (query.trim() === '') {
       setResults([]);
+      setSearching(false);
       return;
     }
+    let active = true;
     setSearching(true);
+    setResults([]);
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          setResults((await searchNotes(query.trim(), 8)).items);
+          const result = await searchNotes(query.trim(), 8, filter.kind === 'agent');
+          if (active) setResults(result.items.filter((note) => !deletedNotes.current.has(note.id)));
         } catch (cause) {
-          setError(cause instanceof Error ? cause.message : String(cause));
+          if (active) setError(cause instanceof Error ? cause.message : String(cause));
         } finally {
-          setSearching(false);
+          if (active) setSearching(false);
         }
       })();
     }, 300);
-    return () => window.clearTimeout(timer);
-  }, [query]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [query, filter.kind]);
 
   const selected = notes.find((n) => n.id === selectedId)
     ?? (openedNote !== null && openedNote.id === selectedId ? openedNote : null);
@@ -198,9 +215,31 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
       setStartingStudy(false);
     }
   }
-  const total = notebooks.reduce((sum, n) => sum + n.noteCount, 0) + unfiledCount;
+  const total = notebooks.reduce((sum, n) => sum + n.noteCount, 0) + unfiledCount + agentCount;
+
+  async function removeSelectedNote() {
+    if (deleteTarget === null || deleting) return;
+    const { id } = deleteTarget;
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteNote(id);
+      deletedNotes.current.add(id);
+      setNotes((items) => items.filter((note) => note.id !== id));
+      setResults((items) => items.filter((note) => note.id !== id));
+      setSelectedId((current) => current === id ? null : current);
+      setOpenedNote((current) => current?.id === id ? null : current);
+      setDeleteTarget(null);
+      setReloadVersion((version) => version + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   function startNew() {
+    if (filter.kind === 'agent') setFilter({ kind: 'all' });
     setEditing({
       id: null,
       title: '',
@@ -357,6 +396,12 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
           </button>
 
           <div className="notebook-sep">笔记本</div>
+          <button type="button" className={`notebook-item notebook-cover ${filter.kind === 'agent' ? 'active' : ''}`}
+                  aria-label={`Agent 生成，${agentCount} 篇`}
+                  aria-pressed={filter.kind === 'agent'} onClick={() => setFilter({ kind: 'agent' })}>
+            <span className="notebook-name">Agent 生成</span>
+            <span className="notebook-count">{agentCount}</span>
+          </button>
           {notebooks.map((n) => (
             <div
               key={n.id}
@@ -527,7 +572,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
                   <NoteTimestamp value={selected.createdAt || selected.updatedAt} />
                 </div>
                 <div className="row note-content-actions">
-                  <select
+                  {selected.source !== 'agent' && <select
                     aria-label="移动到笔记本"
                     className="note-move"
                     value={selected.notebookId ?? ''}
@@ -541,7 +586,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
                         {nb.name}
                       </option>
                     ))}
-                  </select>
+                  </select>}
                   <button className={selectedText === '' ? 'ghost' : 'primary'}
                           disabled={selectedText === '' || startingStudy}
                           onMouseDown={(event) => event.preventDefault()}
@@ -551,8 +596,19 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
                   <button className="ghost" onClick={() => startEdit(selected)}>
                     编辑
                   </button>
+                  <button type="button" className="ghost note-delete" onClick={() => setDeleteTarget(selected)}>
+                    删除
+                  </button>
                 </div>
               </div>
+              {deleteTarget?.id === selected.id && (
+                <div className="note-delete-confirm" role="group" aria-label="确认删除笔记">
+                  <p>删除「{deleteTarget.title}」？</p>
+                  <button type="button" className="ghost" disabled={deleting} onClick={() => setDeleteTarget(null)}>取消</button>
+                  <button type="button" className="ghost note-delete" disabled={deleting}
+                          onClick={() => void removeSelectedNote()}>{deleting ? '删除中…' : '确认删除'}</button>
+                </div>
+              )}
               <div ref={readingPane} className="note-reading-pane">
                 <RichEditor
                   value={

@@ -4,6 +4,7 @@ import com.notesagent.api.ApiException;
 import com.notesagent.chat.ConversationRepository;
 import com.notesagent.retrieval.Material;
 import com.notesagent.study.BudgetValidator;
+import com.notesagent.study.FormalNodeMemory;
 import com.notesagent.study.StepRepository;
 import com.notesagent.study.TeachingSceneBridge;
 import com.notesagent.terms.Term;
@@ -45,11 +46,13 @@ public class AskService {
     private final com.notesagent.study.TeachingTask.Reader tasks;
     private final EdgeRepository edges;
     private final TeachingSceneBridge scenes;
+    private final FormalNodeMemory nodeMemory;
 
     public AskService(AnswerPort port, TermRepository terms, TermIntakeService intake,
                       StepRepository steps, BudgetValidator budget,
                       com.notesagent.retrieval.MaterialService materials, ConversationRepository conversations,
-                      com.notesagent.study.TeachingTask.Reader tasks, EdgeRepository edges, TeachingSceneBridge scenes) {
+                      com.notesagent.study.TeachingTask.Reader tasks, EdgeRepository edges, TeachingSceneBridge scenes,
+                      FormalNodeMemory nodeMemory) {
         this.port = port;
         this.terms = terms;
         this.intake = intake;
@@ -60,9 +63,10 @@ public class AskService {
         this.tasks = tasks;
         this.edges = edges;
         this.scenes = scenes;
+        this.nodeMemory = nodeMemory;
     }
 
-    public Map<String, Object> ask(UUID termId, String question, String mode, UUID conversationId) {
+    public Map<String, Object> ask(UUID termId, String question, String mode, UUID conversationId, UUID sourceMessageId) {
         UUID ownerId = TenantContext.require();
         if (conversationId != null && conversations.title(ownerId, conversationId).isEmpty()) {
             throw new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在");
@@ -79,6 +83,7 @@ public class AskService {
 
         String normalizedMode = "deep".equals(mode) ? "deep" : "brief";
         var refs = materials.forQuery(question, 3, conversationId);
+        var understanding = nodeMemory.read(ownerId, conversationId, termId);
         var scene = scenes.key(ownerId, conversationId, termId).flatMap(scenes::read);
         String explanation = scene.map(TeachingSceneBridge.Scene::explanation)
                 .or(() -> conversationId == null ? java.util.Optional.empty()
@@ -87,8 +92,10 @@ public class AskService {
                 .map(text -> limit(text, 6000)).orElse(null);
         var context = new AnswerPort.Context(term.definition(), explanation,
                 recentTurns(ownerId, conversationId, question), refs,
-                scene.map(TeachingSceneBridge.Scene::task).orElseGet(() -> tasks.find(ownerId, conversationId, display)), null);
+                scene.map(TeachingSceneBridge.Scene::task).orElseGet(() -> tasks.find(ownerId, conversationId, display)),
+                null, understanding.understanding());
         AnswerPort.Answer answer = port.ask(ownerId, display, question, remaining, normalizedMode, context);
+        var correction = answer.correction();
         String expandedPrerequisite = null;
         String lookup = answer.lookupPrerequisite() == null ? "" : answer.lookupPrerequisite().strip();
         if (!lookup.isBlank() && lookup.codePointCount(0, lookup.length()) <= 100) {
@@ -97,10 +104,11 @@ public class AskService {
                     var evidence = prerequisiteEvidence(ownerId, termId, display, lookup);
                     var focusedRefs = mergeReferences(refs, materials.forQuery(lookup, 2));
                     var focusedContext = new AnswerPort.Context(context.definition(), context.explanation(),
-                            context.history(), focusedRefs, context.teachingTask(), evidence);
+                            context.history(), focusedRefs, context.teachingTask(), evidence, context.nodeUnderstanding());
                     var focused = port.ask(ownerId, display, question, remaining, normalizedMode, focusedContext);
                     if (!focused.answer().isBlank()) {
                         answer = focused;
+                        if (focused.correction() != null) correction = focused.correction();
                         refs = focusedRefs;
                         expandedPrerequisite = lookup;
                     }
@@ -153,6 +161,9 @@ public class AskService {
                 "materials", materials.titles(refs),
                 "materialReferences", materials.references(refs)));
         if (expandedPrerequisite != null) result.put("expandedPrerequisite", expandedPrerequisite);
+        if (nodeMemory.save(ownerId, conversationId, termId, understanding, sourceMessageId, question, correction)) {
+            result.put("nodeCorrectionVersion", understanding.version() + 1);
+        }
         return result;
     }
 

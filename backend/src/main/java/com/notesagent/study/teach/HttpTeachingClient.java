@@ -5,6 +5,7 @@ import com.notesagent.api.ApiException;
 import com.notesagent.goal.PlanPort;
 import com.notesagent.retrieval.Material;
 import com.notesagent.study.TeachingTask;
+import com.notesagent.study.FormalNodeMemory;
 import com.notesagent.terms.Term;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -36,6 +37,12 @@ public class HttpTeachingClient {
     public ExplanationProposer.Proposal propose(Term term, String name, int remaining, String feedback,
                                                 List<Material> materials, TeachingTask task, List<PlanPort.TermRef> anchors,
                                                 List<String> forbiddenTerms) {
+        return propose(term, name, remaining, feedback, materials, task, anchors, forbiddenTerms, null);
+    }
+
+    public ExplanationProposer.Proposal propose(Term term, String name, int remaining, String feedback,
+                                                List<Material> materials, TeachingTask task, List<PlanPort.TermRef> anchors,
+                                                List<String> forbiddenTerms, FormalNodeMemory.Understanding understanding) {
         Map<String, Object> termFact = new LinkedHashMap<>();
         termFact.put("name", name);
         if (term.definition() != null && !term.definition().isBlank()) termFact.put("definition", term.definition());
@@ -43,6 +50,7 @@ public class HttpTeachingClient {
         facts.put("term", termFact);
         if (!anchors.isEmpty()) facts.put("anchors", anchors);
         if (task != null) facts.put("teaching_task", task);
+        if (understanding != null) facts.put("node_understanding", understanding);
         if (feedback != null) facts.put("revision_feedback",
                 feedback.substring(0, feedback.offsetByCodePoints(0, Math.min(2000, feedback.codePointCount(0, feedback.length())))));
         if (!materials.isEmpty()) {

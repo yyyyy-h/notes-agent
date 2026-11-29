@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Markdown from './Markdown';
 
@@ -69,4 +69,17 @@ describe('Markdown 图片渲染', () => {
 
     await waitFor(() => screen.getByText('[图片加载失败]'));
   });
+});
+
+it('用流程图显示有序步骤，并保留普通代码与引用', () => {
+  render(<Markdown text={[
+    '## 请求重试', '> 先检查上一轮状态。', '```flow', '接收请求', '查询记录', '返回结果', '```',
+    '```java', 'return result;', '```',
+  ].join('\n')} />);
+  expect(screen.getByRole('heading', { name: '请求重试' })).toBeInTheDocument();
+  expect(screen.getByText('先检查上一轮状态。').tagName).toBe('BLOCKQUOTE');
+  const flow = screen.getByRole('list', { name: '流程步骤' });
+  expect(within(flow).getAllByRole('listitem').map((item) => item.textContent))
+    .toEqual(['接收请求', '查询记录', '返回结果']);
+  expect(screen.getByText('return result;').closest('pre')).not.toBeNull();
 });

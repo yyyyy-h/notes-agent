@@ -107,6 +107,10 @@ public class NoteSearchService {
 
     /** 检索：给定文字，返回最相近的笔记。 */
     public List<NoteEmbeddingRepository.Hit> search(String query, int limit) {
+        return search(query, limit, false);
+    }
+
+    public List<NoteEmbeddingRepository.Hit> search(String query, int limit, boolean agentOnly) {
         EmbeddingPort port = port();
         if (port == null || query == null || query.isBlank()) {
             return List.of();
@@ -115,7 +119,7 @@ public class NoteSearchService {
         backfill(ownerId, 50);
         try {
             float[] vector = port.embed(query).vector();
-            return embeddings.search(ownerId, vector, Math.min(Math.max(limit, 1), MAX_RECALL));
+            return embeddings.search(ownerId, vector, Math.min(Math.max(limit, 1), MAX_RECALL), agentOnly);
         } catch (Exception e) {
             log.warn("笔记检索失败（不影响主流程）: {}", e.getMessage());
             return List.of();

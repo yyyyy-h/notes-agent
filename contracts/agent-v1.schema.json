@@ -90,6 +90,33 @@
       },
       "additionalProperties": false
     },
+    "learning_intent": {
+      "type": "object",
+      "required": ["originalQuestion", "requestEvidence"],
+      "properties": {
+        "originalQuestion": { "type": "string", "maxLength": 2000 },
+        "intent": { "type": "string", "maxLength": 300 },
+        "tension": { "type": "string", "maxLength": 300 },
+        "confusion": { "type": "string", "maxLength": 300 },
+        "outcome": { "type": "string", "maxLength": 300 },
+        "evidence": { "type": "string", "maxLength": 200 },
+        "requestEvidence": { "type": "string", "maxLength": 200 },
+        "revisionId": { "type": ["string", "null"], "format": "uuid" },
+        "sourceMessageId": { "type": ["string", "null"], "format": "uuid" },
+        "version": { "type": ["integer", "null"], "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "node_correction": {
+      "type": "object",
+      "required": ["evidence", "blocker"],
+      "properties": {
+        "evidence": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "understood": { "type": "string", "maxLength": 300 },
+        "blocker": { "type": "string", "minLength": 1, "maxLength": 300 }
+      },
+      "additionalProperties": false
+    },
     "facts": {
       "type": "object",
       "required": [
@@ -170,7 +197,19 @@
             "goal": { "type": "string", "maxLength": 200 },
             "why": { "type": "string", "maxLength": 300 },
             "focus": { "type": "string", "maxLength": 300 },
-            "nextUse": { "type": "string", "maxLength": 300 }
+            "nextUse": { "type": "string", "maxLength": 300 },
+            "learningIntent": { "anyOf": [{ "$ref": "#/$defs/learning_intent" }, { "type": "null" }] }
+          },
+          "additionalProperties": false
+        },
+        "learning_intent": { "$ref": "#/$defs/learning_intent" },
+        "node_understanding": {
+          "type": "object",
+          "required": ["version", "source_message_id", "correction"],
+          "properties": {
+            "version": { "type": "integer", "minimum": 1 },
+            "source_message_id": { "type": "string", "format": "uuid" },
+            "correction": { "$ref": "#/$defs/node_correction" }
           },
           "additionalProperties": false
         },
@@ -577,6 +616,7 @@
       ],
       "properties": {
         "lookup_prerequisite": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "node_correction": { "$ref": "#/$defs/node_correction" },
         "learning_diagnosis": {
           "type": "object",
           "required": ["kind", "evidence", "stuck_at"],

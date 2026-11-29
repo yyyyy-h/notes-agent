@@ -9,6 +9,7 @@ import com.notesagent.study.BudgetValidator;
 import com.notesagent.study.ExplanationService;
 import com.notesagent.study.StepRepository;
 import com.notesagent.study.TeachingTask;
+import com.notesagent.study.FormalNodeMemory;
 import com.notesagent.study.TeachingSceneBridge;
 import com.notesagent.terms.Term;
 import com.notesagent.terms.TermNameNormalizer;
@@ -55,6 +56,7 @@ public class TeachService {
     private final com.notesagent.retrieval.MaterialService materials;
     private final com.notesagent.study.TeachingTask.Reader tasks;
     private final TeachingSceneBridge scenes;
+    private final FormalNodeMemory nodeMemory;
 
     public TeachService(ObjectProvider<ExplanationProposer> proposerProvider,
                         ObjectProvider<HttpTeachingClient> teachingClient,
@@ -62,7 +64,8 @@ public class TeachService {
                         BudgetValidator budget, ObjectProvider<AuditPort> auditProvider,
                         TermRepository terms,
                         com.notesagent.retrieval.MaterialService materials,
-                        com.notesagent.study.TeachingTask.Reader tasks, TeachingSceneBridge scenes) {
+                        com.notesagent.study.TeachingTask.Reader tasks, TeachingSceneBridge scenes,
+                        FormalNodeMemory nodeMemory) {
         this.proposerProvider = proposerProvider;
         this.teachingClient = teachingClient;
         this.explanations = explanations;
@@ -73,6 +76,7 @@ public class TeachService {
         this.materials = materials;
         this.tasks = tasks;
         this.scenes = scenes;
+        this.nodeMemory = nodeMemory;
     }
 
     // ---------- 一次性 ----------
@@ -179,6 +183,7 @@ public class TeachService {
         Term term = terms.findById(ownerId, termId).orElseThrow();
         var refs = materials.forQuery(name, 3, conversationId);
         var task = tasks.find(ownerId, conversationId, name);
+        var understanding = remote == null ? null : nodeMemory.read(ownerId, conversationId, termId).understanding();
         var scene = scenes.activeKey(ownerId, conversationId, termId);
         var anchors = remote == null ? List.<PlanPort.TermRef>of() : anchors(ownerId, termId, name, task, refs);
         var forbidden = remote == null ? List.<String>of() : forbiddenTerms(ownerId, termId, name, task, refs);
@@ -193,7 +198,7 @@ public class TeachService {
             try {
                 ExplanationProposer.Proposal proposal;
                 if (remote != null) {
-                    proposal = remote.propose(term, name, remaining, lastError, refs, task, anchors, forbidden);
+                    proposal = remote.propose(term, name, remaining, lastError, refs, task, anchors, forbidden, understanding);
                 } else {
                     String raw = proposer.streamPropose(ownerId, termId, remaining, lastError, refs, task);
                     var violations = proposer.validate(raw);

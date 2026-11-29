@@ -52,6 +52,10 @@ public class NoteEmbeddingRepository {
 
     /** 向量检索：返回最相近的笔记（带标题与摘要，供前端/模型引用）。 */
     public List<Hit> search(UUID ownerId, float[] vector, int limit) {
+        return search(ownerId, vector, limit, false);
+    }
+
+    public List<Hit> search(UUID ownerId, float[] vector, int limit, boolean agentOnly) {
         String literal = toLiteral(vector);
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
                 "select n.id, n.title, n.source, n.updated_at, "
@@ -60,6 +64,7 @@ public class NoteEmbeddingRepository {
                         + "from app.note_embeddings e "
                         + "join app.notes n on n.id = e.note_id "
                         + "where e.owner_id = ? and n.deleted_at is null and n.status = 'active' "
+                        + (agentOnly ? "and n.source = 'agent' " : "")
                         + "order by e.embedding <=> cast(? as vector) asc limit ?",
                 (rs, i) -> new Hit(
                         rs.getObject("id", UUID.class),

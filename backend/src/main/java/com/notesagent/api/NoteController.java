@@ -63,12 +63,13 @@ public class NoteController {
     @GetMapping
     public Map<String, Object> list(
             @org.springframework.web.bind.annotation.RequestParam(required = false) String notebookId,
-            @org.springframework.web.bind.annotation.RequestParam(required = false) Boolean unfiled) {
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Boolean unfiled,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Boolean agentGenerated) {
         boolean unfiledOnly = Boolean.TRUE.equals(unfiled);
         UUID notebook = notebookId == null || notebookId.isBlank()
                 ? null : UUID.fromString(notebookId);
         List<Map<String, Object>> items =
-                notes.list(notebook, unfiledOnly).stream().map(NoteController::toJson).toList();
+                notes.list(notebook, unfiledOnly, Boolean.TRUE.equals(agentGenerated)).stream().map(NoteController::toJson).toList();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("items", items);
         body.put("total", items.size());
@@ -79,8 +80,9 @@ public class NoteController {
     @GetMapping("/search")
     public Map<String, Object> search(
             @org.springframework.web.bind.annotation.RequestParam String q,
-            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "5") int limit) {
-        var hits = search.search(q, limit);
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "5") int limit,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "false") boolean agentGenerated) {
+        var hits = search.search(q, limit, agentGenerated);
         List<Map<String, Object>> items = hits.stream().map(h -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", h.noteId().toString());

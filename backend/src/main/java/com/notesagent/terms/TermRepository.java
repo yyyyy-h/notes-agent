@@ -130,6 +130,19 @@ public class TermRepository {
                 .map(t -> withNames(jdbc, t)));
     }
 
+    public record CanonicalTerm(UUID id, String name, String status) {}
+
+    public List<CanonicalTerm> listCanonicalTerms(UUID ownerId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
+                "select t.id, n.display, t.status from app.terms t "
+                        + "join app.term_names n on n.term_id = t.id and n.owner_id = t.owner_id "
+                        + "where t.owner_id = ? and t.archived_at is null and n.kind = 'canonical' "
+                        + "order by t.created_at desc, t.id",
+                (rs, i) -> new CanonicalTerm(rs.getObject("id", UUID.class),
+                        rs.getString("display"), rs.getString("status")),
+                ownerId));
+    }
+
     public List<Term> list(UUID ownerId, int limit) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
                         "select id, owner_id, definition, status, version, confirmed_at, created_at, updated_at "

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   appendMessage,
   applyGoal,
@@ -25,6 +25,8 @@ import {
   startSession,
   teachStream,
   readTeachingDiagram,
+  type DialogueStage,
+  type HarnessCall,
   type NoteReference,
   type NoteSource,
   type Plan,
@@ -34,12 +36,13 @@ import {
   type TeachingDiagram,
   type Term,
 } from '../api/client';
+import HarnessUsage, { readHarnessUsage } from '../components/HarnessUsage';
 import Markdown from '../components/Markdown';
 import PlanGraph from '../components/PlanGraph';
 
 type Msg =
   | { id: number; kind: 'agent'; text: string; meta?: string; references?: NoteReference[];
-      diagram?: TeachingDiagram; lessonTermId?: string; revealedSteps?: number }
+      diagram?: TeachingDiagram; lessonTermId?: string; revealedSteps?: number; progress?: DialogueProgress; usage?: HarnessCall[] }
   | { id: number; kind: 'user'; text: string }
   | { id: number; kind: 'system'; text: string; tone?: 'ok' | 'warn'; pending?: boolean }
   | {
@@ -70,9 +73,58 @@ type Msg =
       plan: Plan;
       state: 'pending' | 'done' | 'cancelled';
       messageId?: string;
+      usage?: HarnessCall[];
     };
 
-type Intent = 'new_goal' | 'deep' | 'question' | 'restatement' | 'note';
+type DialogueProgress = { stages: DialogueStage[]; elapsedMs: number };
+const dialogueStages: Record<DialogueStage, { label: string; detail: string }> = {
+  planner: { label: '梳理问题与学习目标', detail: '规划 Agent 根据当前对话确定这轮的目标与回应重点。' },
+  node: { label: '组织回答', detail: '节点 Agent 结合当前任务与近期问答准备回复。' },
+  compression: { label: '整理早期对话', detail: '提取可以回查原话的学习线索。' },
+};
+
+function ThinkingIcon() {
+  return (
+    <svg className="thinking-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="1.65" aria-hidden="true">
+      <ellipse cx="12" cy="12" rx="5.6" ry="10" transform="rotate(45 12 12)" />
+      <ellipse cx="12" cy="12" rx="5.6" ry="10" transform="rotate(-45 12 12)" />
+      <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function ThinkingProgress({ label, stages = [] }: { label: string; stages?: DialogueStage[] }) {
+  return (
+    <div className="thinking-progress" role="status">
+      <div className="thinking-heading"><ThinkingIcon />{label}</div>
+      {stages.length > 0 && (
+        <ol className="thinking-steps">
+          {stages.map((stage, index) => (
+            <li key={index} aria-current={index === stages.length - 1 ? 'step' : undefined}>
+              {dialogueStages[stage].label}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function CompletedProgress({ progress }: { progress: DialogueProgress }) {
+  return (
+    <details className="thinking-summary">
+      <summary><ThinkingIcon />已完成处理 · {Math.max(1, Math.round(progress.elapsedMs / 1000))} 秒</summary>
+      <ol className="thinking-steps">
+        {progress.stages.map((stage, index) => (
+          <li key={index}>{dialogueStages[stage].detail}</li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+type Intent = 'deep' | 'question' | 'restatement' | 'note';
 
 /**
  * 意图分类（确定性规则）。
@@ -95,9 +147,6 @@ function classify(text: string, hasLearningContext: boolean): Intent {
   )) {
     return 'question';
   }
-  if (/^(我想学(?!习?(?:怎么|如何))|学一下|学习一下|教我)\s*/.test(text)) {
-    return 'new_goal';
-  }
   if (/(展开|细讲|详细讲|深入|多说一点|展开讲|多讲讲)/.test(text)) {
     return 'deep';
   }
@@ -107,7 +156,7 @@ function classify(text: string, hasLearningContext: boolean): Intent {
   if (/(什么|为什么|怎么|如何|是不是|能不能|可不可以|哪些|哪种|多少|区别|是什么意思|啥|呢|吗)/.test(text)) {
     return 'question';
   }
-  if (/(?:没|没太|不太|有点没)(?:懂|理解|明白|(?:听|看)(?:懂|明白)|跟上|想通)|不懂|卡在|卡住|有点困惑/.test(text)) {
+  if (/(?:没|没太|不太|有点没)(?:懂|理解|明白|(?:听|看)(?:懂|明白)|跟上|想通)|不懂|卡在|卡住|卡的是|有点困惑/.test(text)) {
     return 'question';
   }
   if (/^(帮我讲|讲讲|我想了解)\s*/.test(text)) return 'question';
@@ -130,12 +179,6 @@ const STUDY_STAGE: Record<string, string> = {
   parked: '已搁置',
 };
 
-const EDGE_LABEL: Record<string, string> = {
-  prerequisite: '前提',
-  part_of: '属于',
-  derived_from: '由…推出',
-};
-
 /**
  * 聊天式学习界面。
  *
@@ -144,15 +187,21 @@ const EDGE_LABEL: Record<string, string> = {
  */
 export default function ChatView({
   conversationId,
+  conversationTitle,
+  headerActions,
   onConversationTouched,
   onOpenNote,
 }: {
   conversationId: string | null;
+  conversationTitle?: string;
+  headerActions: ReactNode;
   onConversationTouched: () => void;
   onOpenNote: (id: string) => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
+  const [composerOptionsOpen, setComposerOptionsOpen] = useState(false);
+  const [planNextMessage, setPlanNextMessage] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
   const [term, setTerm] = useState<Term | null>(null);
   const [recitationId, setRecitationId] = useState<string | null>(null);
@@ -160,10 +209,17 @@ export default function ChatView({
   const [restoring, setRestoring] = useState(conversationId !== null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string>();
+  const [liveStages, setLiveStages] = useState<DialogueStage[]>([]);
   const [finished, setFinished] = useState(false);
   const lastTermRef = useRef<string | null>(null);
   const seq = useRef(0);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const followLatest = useRef(true);
+  const [activeTurn, setActiveTurn] = useState<number | null>(null);
+  const latestUsage = [...msgs].reverse().find((message) => message.kind === 'agent' || message.kind === 'plan');
+  const turns = msgs.filter((message) => message.kind === 'user');
 
   const nextId = useCallback(() => {
     // id 必须在进入更新函数之前算好：React 会批量执行更新函数，
@@ -179,7 +235,10 @@ export default function ChatView({
         return;
       }
       return appendMessage(conversationId, role, content, meta)
-        .then(() => onConversationTouched())
+        .then((saved) => {
+          onConversationTouched();
+          return saved;
+        })
         .catch(() => undefined);
     },
     [conversationId, onConversationTouched],
@@ -216,6 +275,9 @@ export default function ChatView({
               restored.push({ id: n, kind: 'user', text: row.content });
             }
           } else if (row.role === 'agent') {
+            const stages = Array.isArray(meta?.progressStages)
+              ? meta.progressStages.filter((stage): stage is DialogueStage => stage === 'planner' || stage === 'node' || stage === 'compression')
+              : [];
             restored.push({
               id: n,
               kind: 'agent',
@@ -224,6 +286,10 @@ export default function ChatView({
               references: Array.isArray(meta?.references) ? meta.references as NoteReference[] : undefined,
               diagram: readTeachingDiagram(meta?.diagram),
               lessonTermId: typeof meta?.lessonTermId === 'string' ? meta.lessonTermId : undefined,
+              usage: readHarnessUsage(meta?.usage),
+              progress: stages.length > 0 && typeof meta?.progressMs === 'number'
+                ? { stages, elapsedMs: meta.progressMs }
+                : undefined,
             });
           } else if (row.role === 'system') {
             restored.push({
@@ -238,6 +304,7 @@ export default function ChatView({
               kind: 'plan',
               goal: String(meta.goal ?? ''),
               plan: meta.plan as Plan,
+              usage: readHarnessUsage(meta.usage),
               state: meta.state === 'cancelled' ? 'cancelled'
                 : meta.state === 'pending' && meta.restorable === true ? 'pending' : 'done',
               messageId: row.id,
@@ -272,13 +339,13 @@ export default function ChatView({
   );
 
   const sayPlan = useCallback(
-    async (goal: string, plan: Plan) => {
+    async (goal: string, plan: Plan, usage?: HarnessCall[]) => {
       const saved = conversationId === null ? undefined
         : await appendMessage(conversationId, 'plan', `路径：${goal}`, {
-            goal, plan, state: 'pending', restorable: true,
+            goal, plan, state: 'pending', restorable: true, usage,
           });
       const id = nextId();
-      setMsgs((prev) => [...prev, { id, kind: 'plan', goal, plan, state: 'pending', messageId: saved?.id }]);
+      setMsgs((prev) => [...prev, { id, kind: 'plan', goal, plan, state: 'pending', messageId: saved?.id, usage }]);
       if (saved !== undefined) onConversationTouched();
     },
     [conversationId, nextId, onConversationTouched],
@@ -288,9 +355,45 @@ export default function ChatView({
     setMsgs((prev) => prev.map((m) => (m.id === id ? update(m) : m)));
   }, []);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: 'end' });
-  }, [msgs]);
+  function updateScrollPosition() {
+    const scroll = scrollRef.current;
+    if (scroll === null) return;
+    const atBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 24;
+    followLatest.current = atBottom;
+    const edge = scroll.getBoundingClientRect().top + scroll.clientHeight * 0.30;
+    let current: number | null = null;
+    for (const turn of turns) {
+      const message = scroll.querySelector(`[data-chat-turn="${turn.id}"]`);
+      if (current === null || (message !== null && message.getBoundingClientRect().top <= edge)) current = turn.id;
+      else break;
+    }
+    setActiveTurn(atBottom ? (turns.at(-1)?.id ?? null) : current);
+  }
+
+  function jumpToTurn(id: number) {
+    const scroll = scrollRef.current;
+    const target = scroll?.querySelector(`[data-chat-turn="${id}"]`);
+    if (!scroll || !target) return;
+    followLatest.current = false;
+    setActiveTurn(id);
+    const top = scroll.scrollTop + target.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    scroll.scrollTo({ top: top - 14, behavior: 'auto' });
+  }
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (scroll !== null && followLatest.current) {
+      scroll.scrollTop = scroll.scrollHeight;
+    }
+    updateScrollPosition();
+  }, [msgs, busy, liveStages]);
+
+  useLayoutEffect(() => {
+    const textarea = composerRef.current;
+    if (textarea === null) return;
+    textarea.style.height = 'auto';
+    textarea.style.height = `${textarea.scrollHeight}px`;
+  }, [input]);
 
   const refresh = useCallback(async (sessionId: string) => {
     const s = await getSession(sessionId);
@@ -305,12 +408,49 @@ export default function ChatView({
 
   const status = session?.currentTermStatus ?? term?.status ?? 'idle';
 
+  /** 逐步展示已收到的最终正文，保持 Markdown 段落完整。 */
+  async function showPublished(
+    message: Extract<Msg, { kind: 'agent' }>,
+    publish: (message: Msg) => void = (first) => setMsgs((prev) => [...prev, first]),
+  ) {
+    const { id } = message;
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    const diagram = message.diagram;
+    if (reduceMotion) {
+      publish(message);
+      return;
+    }
+    const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 160));
+    if (diagram !== undefined) {
+      publish({ ...message, revealedSteps: 0 });
+      for (let count = 1; count <= diagram.mechanismSteps.length; count++) {
+        await pause();
+        patch(id, () => ({ ...message, revealedSteps: count }));
+      }
+    } else {
+      const paragraphs = /^(?: {0,3})(?:```|~~~)/m.test(message.text)
+        ? [message.text] : message.text.split(/\n\s*\n/);
+      if (paragraphs.length < 2) {
+        publish(message);
+        return;
+      }
+      const step = Math.ceil(paragraphs.length / 6);
+      publish({ ...message, text: paragraphs.slice(0, step).join('\n\n'), revealedSteps: 0 });
+      for (let count = step * 2; count < paragraphs.length; count += step) {
+        await pause();
+        patch(id, () => ({ ...message, text: paragraphs.slice(0, count).join('\n\n'), revealedSteps: 0 }));
+      }
+    }
+    await pause();
+    patch(id, () => message);
+  }
+
   /** 只逐步展示已提交的讲解。 */
   async function doTeach(termId: string) {
     const id = nextId();
     setMsgs((prev) => [...prev, { id, kind: 'system', text: '正在准备讲解…', pending: true }]);
     let settled = false;
-    let savedExplanation: Promise<void> | undefined;
+    let savedExplanation: ReturnType<typeof persist>;
     let displayedExplanation: Promise<void> | undefined;
 
     function replaceProgress(message: Msg) {
@@ -321,38 +461,6 @@ export default function ChatView({
       settled = true;
       replaceProgress({ id, kind: 'system', text, tone: 'warn' });
       void persist('system', text, { tone: 'warn' });
-    }
-
-    async function showPublished(message: Extract<Msg, { kind: 'agent' }>) {
-      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-      const diagram = message.diagram;
-      if (reduceMotion) {
-        replaceProgress(message);
-        return;
-      }
-      const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 160));
-      if (diagram !== undefined) {
-        replaceProgress({ ...message, revealedSteps: 0 });
-        for (let count = 1; count <= diagram.mechanismSteps.length; count++) {
-          await pause();
-          patch(id, () => ({ ...message, revealedSteps: count }));
-        }
-      } else {
-        const paragraphs = /^(?: {0,3})(?:```|~~~)/m.test(message.text)
-          ? [message.text] : message.text.split(/\n\s*\n/);
-        if (paragraphs.length < 2) {
-          replaceProgress(message);
-          return;
-        }
-        const step = Math.ceil(paragraphs.length / 6);
-        replaceProgress({ ...message, text: paragraphs.slice(0, step).join('\n\n'), revealedSteps: 0 });
-        for (let count = step * 2; count < paragraphs.length; count += step) {
-          await pause();
-          patch(id, () => ({ ...message, text: paragraphs.slice(0, count).join('\n\n'), revealedSteps: 0 }));
-        }
-      }
-      await pause();
-      patch(id, () => message);
     }
 
     try {
@@ -371,7 +479,7 @@ export default function ChatView({
           const lessonTermId = termId;
           displayedExplanation = showPublished({
             id, kind: 'agent', text: result.explanation, meta, references, diagram, lessonTermId,
-          });
+          }, replaceProgress);
           savedExplanation = persist('agent', result.explanation, { meta, references, diagram, lessonTermId });
           void suggestMerges(result.newTerms, result.newTermIds ?? [], termId);
           if (references === undefined && (result.materials ?? []).length > 0) {
@@ -508,17 +616,13 @@ export default function ChatView({
     }
   }
 
-  /** 空闲态：说一句目标 → Agent 排路径。 */
-  async function askPlan(rawText: string) {
-    const goal = rawText
-      .replace(/^(我想学|我想了解|帮我讲|讲讲|学一下|学习|learn)\s*/i, '')
-      .trim();
-    if (goal === '') {
-      say('system', '告诉我你想学什么，比如「我想学线程」。');
-      return;
-    }
-    const result = await proposeGoal(goal, noteSource === null ? undefined : conversationId ?? undefined);
-    await sayPlan(goal, result.plan);
+  async function askPlan(goal: string, usage?: HarnessCall[], studyHandoffId?: string) {
+    setBusyLabel('正在规划学习路径');
+    setLiveStages([]);
+    const planConversation = studyHandoffId !== undefined || noteSource !== null
+      ? conversationId ?? undefined : undefined;
+    const result = await proposeGoal(goal, planConversation, studyHandoffId);
+    await sayPlan(goal, result.plan, usage);
   }
 
   async function acceptPlan(id: number, goal: string, plan: Plan, messageId?: string) {
@@ -590,19 +694,21 @@ export default function ChatView({
   }
 
   /** 追问或展开：不推进状态，用 mode 区分深浅。 */
-  async function askAbout(termId: string, text: string, mode: 'brief' | 'deep') {
-    const result = await ask(termId, stripPrefix(text), mode, conversationId ?? undefined);
+  async function askAbout(termId: string, text: string, mode: 'brief' | 'deep', sourceMessageId?: string) {
+    setBusyLabel('正在结合当前节点准备答疑');
+    const result = await ask(termId, stripPrefix(text), mode, conversationId ?? undefined, sourceMessageId);
     const id = nextId();
     const meta = [
       result.expandedPrerequisite ? `补充前置 · ${result.expandedPrerequisite}` : undefined,
+      result.nodeCorrectionVersion ? `已记录节点纠正 v${result.nodeCorrectionVersion}` : undefined,
       result.newTerms.length > 0
         ? `答疑引入新术语：${result.newTerms.join('、')}（已入队）`
         : (!result.expandedPrerequisite ? (mode === 'deep' ? '展开 · 不影响学习进度' : '答疑 · 不影响学习进度') : undefined),
     ].filter(Boolean).join(' · ');
-    setMsgs((prev) => [...prev, {
-      id, kind: 'agent', text: result.answer, references: result.materialReferences, meta,
-    } as Msg]);
-    await persist('agent', result.answer, { meta, references: result.materialReferences });
+    await Promise.all([
+      showPublished({ id, kind: 'agent', text: result.answer, references: result.materialReferences, meta }),
+      persist('agent', result.answer, { meta, references: result.materialReferences }),
+    ]);
     if (result.materialReferences === undefined && (result.materials ?? []).length > 0) {
       say('system', `参考了你的笔记：${(result.materials as string[]).join('、')}`, 'ok');
     }
@@ -613,10 +719,18 @@ export default function ChatView({
     if (text === '' || busy || restoring) {
       return;
     }
+    followLatest.current = true;
     setInput('');
+    setPlanNextMessage(false);
+    setComposerOptionsOpen(false);
     const savedUserTurn = say('user', text);
     setBusy(true);
     try {
+      if (planNextMessage) {
+        await askPlan(text);
+        return;
+      }
+
       let recentLessonTerm: string | undefined;
       for (let i = msgs.length - 1; i >= 0; i--) {
         const message = msgs[i];
@@ -636,26 +750,32 @@ export default function ChatView({
         if (source === undefined) {
           say('system', '这段对话还没有可以整理的讲解。学完一个节点后，可以说「帮我把刚才的讲解整理成笔记」。');
         } else {
+          setBusyLabel('正在整理笔记草稿');
           await draftNote(source);
         }
         return;
       }
 
-      if (intent === 'new_goal') {
-        await askPlan(text);
-      } else if (session === null || session.status !== 'active' || session.currentTermId === undefined
+      if (session === null || session.status !== 'active' || session.currentTermId === undefined
           || (finished && status === 'confirmed') || contextTerm === undefined) {
         await savedUserTurn;
-        const result = await respondToDialogue(text, conversationId ?? undefined);
+        const startedAt = performance.now();
+        const stages: DialogueStage[] = [];
+        setBusyLabel('正在思考');
+        const result = await respondToDialogue(text, conversationId ?? undefined, (stage) => {
+          stages.push(stage);
+          setLiveStages([...stages]);
+        });
         if (result.action === 'study') {
-          await askPlan(result.goal);
+          await askPlan(result.goal, readHarnessUsage(result.usage), result.studyHandoffId);
         } else {
           const id = nextId();
-          setMsgs((prev) => [...prev, { id, kind: 'agent', text: result.answer }]);
+          const progress = stages.length === 0 ? undefined : { stages, elapsedMs: performance.now() - startedAt };
+          await showPublished({ id, kind: 'agent', text: result.answer, progress, usage: readHarnessUsage(result.usage) });
           if (conversationId !== null) onConversationTouched();
         }
       } else if (intent === 'deep' || intent === 'question') {
-        await askAbout(contextTerm, text, intent === 'deep' ? 'deep' : 'brief');
+        await askAbout(contextTerm, text, intent === 'deep' ? 'deep' : 'brief', (await savedUserTurn)?.id);
       } else if (status === 'queued') {
         if (session.currentTermId !== undefined) {
           await doTeach(session.currentTermId);
@@ -663,6 +783,7 @@ export default function ChatView({
         }
       } else if (status === 'explained') {
         const currentId = session.currentTermId as string;
+        setBusyLabel('正在检查复述');
         const result = await restate(currentId, stripPrefix(text), `${currentId}-${Date.now()}`, session.sessionId);
         if (result.status === 'judging') {
           say('system', '判定通过。觉得讲清楚了，就回一句「会了」确认掌握。', 'ok');
@@ -701,12 +822,14 @@ export default function ChatView({
         await refresh(session.sessionId);
       } else {
         // 兜底：既不匹配复述/确认，也不是新目标 → 当成追问，绝不"不理人"
-        await askAbout(contextTerm, text, 'brief');
+        await askAbout(contextTerm, text, 'brief', (await savedUserTurn)?.id);
       }
     } catch (cause) {
       say('system', `出错了：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
     } finally {
       setBusy(false);
+      setBusyLabel(undefined);
+      setLiveStages([]);
     }
   }
 
@@ -723,22 +846,25 @@ export default function ChatView({
               ? '输入任意内容重试判定'
               : '输入「讲」让 Agent 开始讲解';
 
+  const title = term?.names.find((name) => name.kind === 'canonical')?.display
+    ?? conversationTitle ?? '概念学习';
+
   return (
     <div className="chat-page">
       <header className="chat-header">
-        <div>
-          <h1 className="chat-title">
-            {term?.names.find((name) => name.kind === 'canonical')?.display ?? '概念学习'}
-          </h1>
+        <div className="chat-heading">
+          <h1 className="chat-title" title={title}>{title}</h1>
+          {session?.status === 'completed' || (finished && status === 'confirmed')
+            ? <span className="badge status-confirmed">学习完成</span>
+            : term !== null && STUDY_STAGE[status] && (
+              <span className={`badge status-${status}`}>{STUDY_STAGE[status]}</span>
+            )}
         </div>
-        {session?.status === 'completed' || (finished && status === 'confirmed')
-          ? <span className="badge status-confirmed">学习完成</span>
-          : term !== null && STUDY_STAGE[status] && (
-            <span className={`badge status-${status}`}>{STUDY_STAGE[status]}</span>
-          )}
+        <div className="chat-header-actions">{headerActions}</div>
       </header>
 
-      <div className="chat-scroll">
+      <div className="chat-scroll" ref={scrollRef} onScroll={updateScrollPosition}
+           tabIndex={0} aria-label="对话消息" role="region">
         {restoring && <p className="muted">正在恢复学习对话…</p>}
         {restoreError !== null && <p className="error" role="alert">{restoreError}</p>}
         {noteSource !== null && (
@@ -878,16 +1004,6 @@ export default function ChatView({
                   <details className="plan-details">
                     <summary>查看路径图</summary>
                     <PlanGraph plan={m.plan} />
-                    {m.plan.edges.length > 0 && (
-                      <ul className="plan-edges">
-                        {m.plan.edges.map((e) => (
-                          <li key={`${e.from}-${e.to}-${e.type}`}>
-                            {e.from} —[{EDGE_LABEL[e.type] ?? e.type}]→ {e.to}
-                            {e.why ? <span className="plan-why">{e.why}</span> : null}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
                   </details>
                   {m.state === 'pending' && (
                     <div className="plan-actions">
@@ -910,14 +1026,23 @@ export default function ChatView({
             );
           }
 
+          if (m.kind === 'system' && m.pending) {
+            return (
+              <div key={m.id} className="msg msg-agent">
+                <div className="avatar">A</div>
+                <ThinkingProgress label={m.text} />
+              </div>
+            );
+          }
           return (
-            <div key={m.id} className={`msg msg-${m.kind}`}>
+            <div key={m.id} className={`msg msg-${m.kind}`} data-chat-turn={m.kind === 'user' ? m.id : undefined}>
               {m.kind !== 'system' && (
                 <div className="avatar">{m.kind === 'agent' ? 'A' : '你'}</div>
               )}
               <div className={`msg-body ${m.kind === 'system' && m.tone !== undefined ? `tone-${m.tone}` : ''}`}>
+                {m.kind === 'agent' && m.progress !== undefined && <CompletedProgress progress={m.progress} />}
                 {m.kind === 'system' ? (
-                  <div className="msg-system" role={m.pending ? 'status' : undefined}>{m.text}</div>
+                  <div className="msg-system">{m.text}</div>
                 ) : m.kind === 'agent' ? (
                   m.diagram ? (
                     <>
@@ -962,58 +1087,91 @@ export default function ChatView({
           || (m.kind === 'agent' && m.revealedSteps !== undefined)) && (
           <div className="msg msg-agent">
             <div className="avatar">A</div>
-            <div className="msg-body typing">
-              <span></span><span></span><span></span>
-            </div>
+            <ThinkingProgress label={busyLabel ?? '正在处理请求'} stages={liveStages} />
           </div>
         )}
-        <div ref={bottomRef} />
       </div>
 
-      <div className="quick-actions">
-        {status === 'explained' && (
-          <button className="chip" disabled={busy} onClick={() => void doSelfConfirm()}>
-            我确实懂了（自认掌握）
-          </button>
-        )}
-        {status === 'judging' && (
-          <button
-            className="chip stage-action"
-            disabled={busy || recitationId === null}
-            onClick={() => setInput('会了')}
-          >
-            判定已通过 → 回「会了」确认
-          </button>
-        )}
-        {status === 'blocked' && (
-          <button className="chip" disabled={busy} onClick={() => void doSelfConfirm()}>
-            我确实懂了（自认掌握）
-          </button>
-        )}
-        {(status === 'queued' || status === 'explained') && (
-          <button className="chip" disabled={busy} onClick={() => setFinished(true)}>
-            先不学了
-          </button>
-        )}
-      </div>
+      {turns.length > 1 && (
+        <nav className="chat-turns" aria-label="消息导航">
+          {turns.map(({ id, text }, index) => (
+            <button key={id} type="button" className="chat-turn"
+                    aria-label={`第 ${index + 1} 条提问`}
+                    aria-current={id === activeTurn ? 'location' : undefined}
+                    title={text.replace(/\s+/g, ' ').slice(0, 72)}
+                    onClick={() => jumpToTurn(id)} />
+          ))}
+        </nav>
+      )}
 
-      <div className="chat-input">
-        <textarea
-          rows={2}
-          aria-label="学习消息"
-          value={input}
-          placeholder={placeholder}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-        />
-        <button className="primary" disabled={restoring || busy || input.trim() === ''} onClick={() => void send()}>
-          发送
-        </button>
+      <div className="chat-footer">
+        <div className="quick-actions">
+          {(status === 'explained' || status === 'blocked') && (
+            <button className="chip" disabled={busy} onClick={() => void doSelfConfirm()}>
+              我确实懂了（自认掌握）
+            </button>
+          )}
+          {status === 'judging' && (
+            <button className="chip stage-action" disabled={busy || recitationId === null}
+                    onClick={() => setInput('会了')}>
+              判定已通过 → 回「会了」确认
+            </button>
+          )}
+          {(status === 'queued' || status === 'explained') && (
+            <button className="chip" disabled={busy} onClick={() => setFinished(true)}>
+              先不学了
+            </button>
+          )}
+        </div>
+
+        <div className="chat-input">
+          <div className="chat-input-options"
+               onBlur={(event) => {
+                 if (!event.currentTarget.contains(event.relatedTarget)) setComposerOptionsOpen(false);
+               }}
+               onKeyDown={(event) => {
+                 if (event.key === 'Escape' && composerOptionsOpen) {
+                   setComposerOptionsOpen(false);
+                   event.currentTarget.querySelector('button')?.focus();
+                 }
+               }}>
+            <button type="button" className="chat-options-toggle" aria-label="对话选项"
+                    aria-expanded={composerOptionsOpen} disabled={restoring || busy}
+                    onClick={() => setComposerOptionsOpen((open) => !open)}>
+              <span aria-hidden="true">＋</span>{planNextMessage && <span>规划</span>}
+            </button>
+            {composerOptionsOpen && (
+              <div className="chat-options-panel">
+                <button type="button" onClick={() => {
+                  setPlanNextMessage((active) => !active);
+                  setComposerOptionsOpen(false);
+                  composerRef.current?.focus();
+                }}>{planNextMessage ? '取消规划模式' : '开启学习规划'}</button>
+              </div>
+            )}
+          </div>
+          <textarea
+            ref={composerRef}
+            rows={1}
+            aria-label="学习消息"
+            value={input}
+            placeholder={planNextMessage ? '输入想规划的学习主题' : placeholder}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+          <button className="primary chat-send" aria-label="发送" title="发送"
+                  disabled={restoring || busy || input.trim() === ''} onClick={() => void send()}>
+            <span aria-hidden="true">↑</span>
+          </button>
+        </div>
+        {(latestUsage?.kind === 'agent' || latestUsage?.kind === 'plan') && latestUsage.usage && (
+          <HarnessUsage calls={latestUsage.usage} />
+        )}
       </div>
     </div>
   );

@@ -11,6 +11,9 @@ WORKDIR /app
 COPY agent-service/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY agent-service/fetch_tokenizer.py ./
+RUN python fetch_tokenizer.py
+
 COPY agent-service/app ./app
 # 共享契约（唯一真相）：Java 与 Python 都校验同一份 schema
 COPY contracts /contracts

@@ -105,6 +105,13 @@ export default function App() {
     }
   }
 
+  function logout() {
+    setToken(null);
+    sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
+    setCurrentId(null);
+    setLoggedIn(false);
+  }
+
   if (!loggedIn) {
     return <LoginView onLoggedIn={() => setLoggedIn(true)} />;
   }
@@ -138,26 +145,9 @@ export default function App() {
       )}
 
       <div className={`main-pane ${view === 'chat' ? '' : 'main-pane-scroll'}`}>
-        <div className="topbar">
-          {view === 'chat' && (
-            <button className="ghost conversation-toggle" aria-expanded={showConversations}
-                    aria-controls="conversation-sidebar"
-                    onClick={() => setShowConversations((open) => !open)}>
-              {showConversations ? '关闭列表' : '对话列表'}
-            </button>
-          )}
-          <button
-            className="ghost"
-            onClick={() => {
-              setToken(null);
-              sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
-              setCurrentId(null);
-              setLoggedIn(false);
-            }}
-          >
-            退出登录
-          </button>
-        </div>
+        {view !== 'chat' && (
+          <div className="topbar"><button className="ghost" onClick={logout}>退出登录</button></div>
+        )}
         {view === 'terms' ? (
           <DashboardView />
         ) : view === 'notes' ? (
@@ -170,6 +160,17 @@ export default function App() {
           <ChatView
             key={currentId ?? 'none'}
             conversationId={currentId}
+            conversationTitle={conversations.find((item) => item.id === currentId)?.title}
+            headerActions={(
+              <>
+                <button className="ghost conversation-toggle" aria-expanded={showConversations}
+                        aria-controls="conversation-sidebar"
+                        onClick={() => setShowConversations((open) => !open)}>
+                  {showConversations ? '关闭列表' : '对话列表'}
+                </button>
+                <button className="ghost" onClick={logout}>退出登录</button>
+              </>
+            )}
             onConversationTouched={() => void reload().catch(() => undefined)}
             onOpenNote={(id) => {
               setOpeningNoteId(id);

@@ -4,12 +4,18 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
 import com.notesagent.tenant.TenantContext;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
@@ -40,14 +46,44 @@ public class DialogueService {
                 .defaultHeaders(headers -> headers.setBearerAuth(token)).build();
     }
 
-    public Map<String, String> respond(UUID conversation, String text) {
+    public Map<String, Object> respond(UUID conversation, String text) {
+        return respond(TenantContext.require(), conversation, text, null);
+    }
+
+    public SseEmitter stream(UUID conversation, String text) {
         UUID owner = TenantContext.require();
+        var emitter = new SseEmitter(0L);
+        Thread.startVirtualThread(() -> {
+            try {
+                send(emitter, "ready", Map.of());
+                var reply = respond(owner, conversation, text, stage -> send(emitter, "stage", stage));
+                send(emitter, "done", reply);
+            } catch (ApiException error) {
+                send(emitter, "error", Map.of("code", error.code(), "message", error.getMessage(), "status", error.status()));
+            } catch (RuntimeException error) {
+                send(emitter, "error", Map.of("code", "DIALOGUE_UNAVAILABLE", "message", unavailable().getMessage()));
+            } finally {
+                emitter.complete();
+            }
+        });
+        return emitter;
+    }
+
+    private void send(SseEmitter emitter, String name, Object payload) {
+        try {
+            emitter.send(SseEmitter.event().name(name).data(mapper.writeValueAsString(payload)));
+        } catch (IOException | IllegalStateException ignored) {
+            // The reply can still finish and be saved if the browser disconnects.
+        }
+    }
+
+    private Map<String, Object> respond(UUID owner, UUID conversation, String text, Consumer<String> progress) {
         if (!enabled) throw unavailable();
         List<ConversationRepository.Message> messages = List.of();
         if (conversation != null) {
             conversations.title(owner, conversation)
                     .orElseThrow(() -> new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在"));
-            messages = conversations.messages(owner, conversation, 24);
+            messages = conversations.messagesForDialogue(owner, conversation);
         }
         var body = new LinkedHashMap<String, Object>();
         UUID requestId = UUID.randomUUID();
@@ -55,50 +91,98 @@ public class DialogueService {
         body.put("conversationId", conversation);
         body.put("text", text);
         List<ConversationRepository.Message> currentTopic = messages;
+        UUID topic = conversation;
+        UUID nodeScope = null;
+        UUID checkpoint = null;
         boolean foundNodeBoundary = false;
         for (var message : messages.reversed()) {
             if (message.meta() == null || !("agent".equals(message.role()) || "plan".equals(message.role()))) continue;
             try {
                 JsonNode meta = mapper.readTree(message.meta());
                 if ("plan".equals(message.role()) && "done".equals(meta.path("state").asText())) {
-                    if (!foundNodeBoundary) currentTopic = messages.subList(messages.indexOf(message) + 1, messages.size());
+                    if (checkpoint == null) checkpoint = message.id();
+                    if (!foundNodeBoundary) {
+                        currentTopic = messages.subList(messages.indexOf(message) + 1, messages.size());
+                        topic = message.id();
+                    }
                     break;
                 }
                 JsonNode previous = meta.path("discussion");
                 if (!body.containsKey("previous") && "agent".equals(message.role()) && previous.isObject()) {
+                    checkpoint = message.id();
                     body.put("previous", previous);
+                    if (meta.path("nodeScope").isTextual()) {
+                        nodeScope = UUID.fromString(meta.path("nodeScope").asText());
+                    }
                     if (meta.path("nodeContext").isObject()) body.put("nodeContext", meta.path("nodeContext"));
                 }
                 if (!foundNodeBoundary && "agent".equals(message.role()) && meta.path("resetNode").asBoolean()) {
-                    currentTopic = messages.subList(messages.indexOf(message), messages.size());
+                    int start = messages.indexOf(message);
+                    if (start > 0 && "you".equals(messages.get(start - 1).role())) start--;
+                    currentTopic = messages.subList(start, messages.size());
+                    topic = message.id();
                     foundNodeBoundary = true;
                 }
-            } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            } catch (com.fasterxml.jackson.core.JsonProcessingException | IllegalArgumentException ignored) {
                 // Historical metadata is optional.
             }
         }
         List<Map<String, String>> recent = new ArrayList<>();
+        body.put("topicId", topic);
+        if (nodeScope == null) nodeScope = topic;
+        body.put("nodeScopeId", nodeScope);
         for (var message : currentTopic) {
             if (("you".equals(message.role()) || "agent".equals(message.role())) && !message.content().isBlank()) {
-                recent.add(Map.of("role", message.role(), "text", limit(message.content(), 800)));
+                recent.add(Map.of("role", message.role(), "text", message.content(), "id", message.id().toString()));
             }
         }
         if (!recent.isEmpty() && recent.getLast().get("role").equals("you")
-                && recent.getLast().get("text").equals(limit(text, 800))) {
+                && recent.getLast().get("text").equals(text)) {
+            body.put("sourceMessageId", recent.getLast().get("id"));
             recent.removeLast();
         }
-        body.put("recent", recent.subList(Math.max(0, recent.size() - 8), recent.size()));
+        body.put("recent", recent);
         JsonNode response;
+        var stages = new ArrayList<String>();
+        long startedAt = System.nanoTime();
         try {
-            response = client.post().uri("/internal/teaching/dialogue")
-                    .header("X-Owner-Id", owner.toString()).body(body).retrieve().body(JsonNode.class);
+            var request = client.post().uri(progress == null
+                            ? "/internal/teaching/dialogue" : "/internal/teaching/dialogue/stream")
+                    .header("X-Owner-Id", owner.toString()).body(body);
+            response = progress == null
+                    ? request.retrieve().body(JsonNode.class)
+                    : request.exchange((ignored, stream) -> {
+                        if (!stream.getStatusCode().is2xxSuccessful()) throw unavailable();
+                        try (var lines = new BufferedReader(new InputStreamReader(stream.getBody(), StandardCharsets.UTF_8))) {
+                            return readDialogueStream(lines, stage -> {
+                                stages.add(stage);
+                                progress.accept(stage);
+                            });
+                        }
+                    });
         } catch (RestClientException e) {
             throw new ApiException(503, "DIALOGUE_UNAVAILABLE", "对话服务暂时不可用，请稍后重试（请求 " + requestId + "）");
         }
         if (response == null) throw unavailable();
+        JsonNode usage = response.path("usage");
+        if (!usage.isArray()) usage = mapper.createArrayNode();
         if ("study".equals(response.path("action").asText())) {
-            String goal = response.path("goal").asText("");
-            if (!goal.isBlank()) return Map.of("action", "study", "goal", limit(goal, 200), "requestId", requestId.toString());
+            String goal = limit(response.path("goal").asText("").strip(), 200);
+            if (!goal.isBlank()) {
+                var result = new LinkedHashMap<String, Object>();
+                result.put("action", "study");
+                result.put("goal", goal);
+                result.put("requestId", requestId.toString());
+                result.put("usage", usage);
+                JsonNode intent = response.path("studyIntent");
+                if (conversation != null && intent.isObject()) {
+                    if (!conversations.saveStudyHandoff(owner, conversation, checkpoint, requestId, goal, intent.toString())) {
+                        throw ApiException.conflict("DIALOGUE_STATE_CHANGED", "对话状态已更新，请重试这条消息。");
+                    }
+                    result.put("studyHandoffId", requestId.toString());
+                }
+                return result;
+            }
         }
         if (!"reply".equals(response.path("action").asText())) throw unavailable();
         String answer = response.path("answer").asText("");
@@ -106,13 +190,33 @@ public class DialogueService {
         if (answer.isBlank() || !discussion.isObject()) throw unavailable();
         if (conversation != null) {
             var meta = mapper.createObjectNode().put("dialogueRequestId", requestId.toString());
+            UUID nextScope = response.path("resetNode").asBoolean() ? requestId : nodeScope;
+            if (nextScope != null) meta.put("nodeScope", nextScope.toString());
             meta.set("discussion", discussion);
+            if (!usage.isEmpty()) meta.set("usage", usage);
+            if (!stages.isEmpty()) {
+                meta.put("progressMs", Duration.ofNanos(System.nanoTime() - startedAt).toMillis());
+                meta.set("progressStages", mapper.valueToTree(stages));
+            }
             if (response.path("nodeContext").isObject()) meta.set("nodeContext", response.path("nodeContext"));
             if (response.path("resetNode").asBoolean()) meta.put("resetNode", true);
-            conversations.appendMessage(owner, conversation, UUID.randomUUID(), "agent", answer,
-                    meta.toString());
+            if (!conversations.appendDialogueMessage(owner, conversation, checkpoint, UUID.randomUUID(), answer,
+                    meta.toString())) {
+                throw ApiException.conflict("DIALOGUE_STATE_CHANGED", "对话状态已更新，请重试这条消息。");
+            }
         }
-        return Map.of("action", "reply", "answer", answer, "requestId", requestId.toString());
+        return Map.of("action", "reply", "answer", answer, "requestId", requestId.toString(), "usage", usage);
+    }
+
+    private JsonNode readDialogueStream(BufferedReader lines, Consumer<String> progress) throws IOException {
+        for (String line; (line = lines.readLine()) != null;) {
+            JsonNode event = mapper.readTree(line);
+            if (event.has("error")) throw unavailable();
+            if (event.path("result").isObject()) return event.path("result");
+            String stage = event.path("stage").asText();
+            if ("planner".equals(stage) || "node".equals(stage) || "compression".equals(stage)) progress.accept(stage);
+        }
+        throw unavailable();
     }
 
     public JsonNode trace(UUID requestId) {

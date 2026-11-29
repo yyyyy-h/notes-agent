@@ -39,9 +39,9 @@ public class NoteService {
         return created;
     }
 
-    public List<Note> list(UUID notebookId, boolean unfiledOnly) {
+    public List<Note> list(UUID notebookId, boolean unfiledOnly, boolean agentOnly) {
         UUID ownerId = TenantContext.require();
-        return notes.list(ownerId, 200, notebookId, unfiledOnly);
+        return notes.list(ownerId, 200, notebookId, unfiledOnly, agentOnly);
     }
 
     public List<Note> list() {
