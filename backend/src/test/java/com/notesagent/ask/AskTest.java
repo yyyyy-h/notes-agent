@@ -13,7 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
 import com.notesagent.chat.ConversationRepository;
-import com.notesagent.support.PostgresTestContainer;
+import com.notesagent.support.PythonWorkflowTestContainer;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
@@ -42,18 +42,11 @@ class AskTest {
 
         String lastMode = null;
         Context lastContext;
-        Answer afterLookup;
-        boolean failLookup;
 
         @Override
         public Answer ask(UUID ownerId, String termName, String question, int remainingBudget,
                           String mode, Context context) {
             lastContext = context;
-            if (context.prerequisite() != null && (afterLookup != null || failLookup)) {
-                calls++;
-                if (failLookup) throw new com.notesagent.api.ApiException(503, "TEST_FAILURE", "模拟超时");
-                return afterLookup;
-            }
             return ask(ownerId, termName, question, remainingBudget, mode);
         }
 
@@ -77,7 +70,7 @@ class AskTest {
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        PostgresTestContainer.registerProperties(registry);
+        PythonWorkflowTestContainer.registerProperties(registry);
     }
 
     private static final String PASSWORD = "correct-horse-1";
@@ -94,6 +87,35 @@ class AskTest {
     private StubAnswer stub;
     @Autowired
     private ConversationRepository conversations;
+    @Autowired
+    private com.notesagent.study.StudyDataAccess studyData;
+
+    @Test
+    void studyDataUsesSingleUseGrantsBoundToTheOwnerAndRoute() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        String term = explainedTerm(token, "线程");
+        explainedTerm(token, "进程");
+        explainedTerm(login(), "另一账户私有术语");
+        try (var grant = studyData.allowPrerequisite(owner, UUID.fromString(term))) {
+            mvc.perform(post("/internal/study-data/planning-dependencies")
+                    .header("X-Study-Data-Capability", grant.token()).contentType(APPLICATION_JSON)
+                    .content("{\"text\":\"进程\"}")).andExpect(status().isUnauthorized());
+            mvc.perform(post("/internal/study-data/prerequisite")
+                    .header("X-Study-Data-Capability", grant.token()).contentType(APPLICATION_JSON)
+                    .content("{\"text\":\"进程\"}")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.evidence.name").value("进程"));
+            mvc.perform(post("/internal/study-data/prerequisite")
+                    .header("X-Study-Data-Capability", grant.token()).contentType(APPLICATION_JSON)
+                    .content("{\"text\":\"进程\"}")).andExpect(status().isUnauthorized());
+        }
+        try (var grant = studyData.allowPrerequisite(owner, UUID.fromString(term))) {
+            mvc.perform(post("/internal/study-data/prerequisite")
+                    .header("X-Study-Data-Capability", grant.token()).contentType(APPLICATION_JSON)
+                    .content("{\"text\":\"另一账户私有术语\"}")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.evidence.name").value(""));
+        }
+    }
 
     private String login() throws Exception {
         return login(UUID.randomUUID());
@@ -215,6 +237,36 @@ class AskTest {
                 .contentType(APPLICATION_JSON).content(request)).andExpect(status().isOk());
         assertThat(stub.lastContext.nodeUnderstanding()).isNull();
 
+        explainedTerm(token, "前置比较");
+        String originalQuestion = "第 二 步为什么需要前置比较？";
+        String askPath = "/api/terms/" + term + "/ask";
+        try {
+            stub.next = withTool("先补上这个前置。", "前置比较", "ok");
+            mvc.perform(post(askPath).header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                    .content("{\"question\":\"%s\",\"conversationId\":\"%s\"}".formatted(originalQuestion, conversation)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.savedReturnPoint").value(true));
+
+            stub.next = new AnswerPort.Answer("举个例子。", List.of(), null, null, "虚构的返回指令");
+            mvc.perform(post(askPath).header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                    .content("{\"question\":\"能举个例子吗？\",\"conversationId\":\"%s\"}".formatted(conversation)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.resumedOriginalLesson").doesNotExist());
+            assertThat(stub.lastContext.returnPoint().question()).isEqualTo(originalQuestion);
+            assertThat(stub.lastContext.returnPoint().stepNumber()).isEqualTo(2);
+            mvc.perform(post("/api/terms/" + anotherNode + "/ask").header("Authorization", "Bearer " + token)
+                    .contentType(APPLICATION_JSON).content(request)).andExpect(status().isOk());
+            assertThat(stub.lastContext.returnPoint()).isNull();
+
+            stub.next = new AnswerPort.Answer("回到第二步。", List.of(), null, null, "继续原问题");
+            mvc.perform(post(askPath).header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                    .content("{\"question\":\"继续原问题\",\"conversationId\":\"%s\"}".formatted(conversation)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.resumedOriginalLesson").value(true));
+            mvc.perform(post(askPath).header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                    .content(request)).andExpect(status().isOk());
+            assertThat(stub.lastContext.returnPoint()).isNull();
+        } finally {
+            stub.next = previousResponse;
+        }
+
         String otherToken = login();
         String otherTerm = explainedTerm(otherToken, "另一个账号的术语");
         int before = stub.calls;
@@ -229,8 +281,7 @@ class AskTest {
         String term = explainedTerm(token, "CAS");
         explainedTerm(token, "原子性");
         var original = stub.next;
-        stub.next = new AnswerPort.Answer("可直接回答的版本", List.of("未采纳的术语"), "原子性");
-        stub.afterLookup = new AnswerPort.Answer("补清原子性后回到机制图第二步。", List.of(), "另一个前置");
+        stub.next = withTool("补清原子性后回到机制图第二步。", "原子性", "ok");
         int before = stub.calls;
         try {
             mvc.perform(post("/api/terms/" + term + "/ask").header("Authorization", "Bearer " + token)
@@ -239,14 +290,13 @@ class AskTest {
                                     """))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.expandedPrerequisite").value("原子性"))
+                    .andExpect(jsonPath("$.toolTrace.version").value(1))
+                    .andExpect(jsonPath("$.toolTrace.status").value("ok"))
                     .andExpect(jsonPath("$.answer").value("补清原子性后回到机制图第二步。"))
                     .andExpect(jsonPath("$.newTerms").isEmpty());
-            assertThat(stub.calls - before).isEqualTo(2);
-            assertThat(stub.lastContext.prerequisite().name()).isEqualTo("原子性");
-            assertThat(stub.lastContext.prerequisite().status()).isEqualTo("explained");
+            assertThat(stub.calls - before).isEqualTo(1);
         } finally {
             stub.next = original;
-            stub.afterLookup = null;
         }
     }
 
@@ -255,18 +305,23 @@ class AskTest {
         String token = login();
         String term = explainedTerm(token, "重试");
         var original = stub.next;
-        stub.next = new AnswerPort.Answer("先直接说明如何重试。", List.of(), "幂等");
-        stub.failLookup = true;
+        stub.next = withTool("先直接说明如何重试。", null, "timeout");
         try {
             mvc.perform(post("/api/terms/" + term + "/ask").header("Authorization", "Bearer " + token)
                             .contentType(APPLICATION_JSON).content("{\"question\":\"为什么可以重试？\"}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.answer").value("先直接说明如何重试。"))
+                    .andExpect(jsonPath("$.toolTrace.status").value("timeout"))
                     .andExpect(jsonPath("$.expandedPrerequisite").doesNotExist());
         } finally {
             stub.next = original;
-            stub.failLookup = false;
         }
+    }
+
+    private AnswerPort.Answer withTool(String answer, String expanded, String status) {
+        var trace = objectMapper.createObjectNode().put("status", status).put("version", 1);
+        return new AnswerPort.Answer(answer, List.of(), null, null, null, null,
+                new AnswerPort.ToolRun(trace, expanded, expanded != null, List.of()));
     }
 
     @Test

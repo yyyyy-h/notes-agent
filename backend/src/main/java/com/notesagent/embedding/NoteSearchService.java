@@ -1,5 +1,6 @@
 package com.notesagent.embedding;
 
+import com.notesagent.api.ApiException;
 import com.notesagent.notes.Note;
 import com.notesagent.notes.NoteRepository;
 import com.notesagent.tenant.TenantContext;
@@ -118,11 +119,22 @@ public class NoteSearchService {
         UUID ownerId = TenantContext.require();
         backfill(ownerId, 50);
         try {
-            float[] vector = port.embed(query).vector();
-            return embeddings.search(ownerId, vector, Math.min(Math.max(limit, 1), MAX_RECALL), agentOnly);
+            return recall(port, ownerId, query, limit, agentOnly);
         } catch (Exception e) {
             log.warn("笔记检索失败（不影响主流程）: {}", e.getMessage());
             return List.of();
         }
+    }
+
+    public List<NoteEmbeddingRepository.Hit> searchIndexed(String query, int limit) {
+        EmbeddingPort port = port();
+        if (port == null) throw new ApiException(503, "NOTE_SEARCH_UNAVAILABLE", "笔记检索暂不可用");
+        return recall(port, TenantContext.require(), query, limit, false);
+    }
+
+    private List<NoteEmbeddingRepository.Hit> recall(EmbeddingPort port, UUID owner, String query,
+                                                     int limit, boolean agentOnly) {
+        float[] vector = port.embed(query).vector();
+        return embeddings.search(owner, vector, Math.min(Math.max(limit, 1), MAX_RECALL), agentOnly);
     }
 }

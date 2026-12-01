@@ -118,6 +118,17 @@ def test_follow_up_that_changes_the_core_problem_reaches_planner_without_local_h
     assert planner_context["text"] == "停了回不来"
 
 
+def test_saved_preferences_reach_both_agents_without_dialogue_history():
+    provider = Model([decision(evidence="应该休息"), reply()])
+    harness = Harness(provider)
+    respond(DialogueRequest(text="我应该休息吗", learning_preferences={"structure": "先看知识地图"}),
+            provider, harness)
+    assert [payload["learning_preferences"] for _, payload in provider.inputs] == [
+        {"structure": "先看知识地图"}, {"structure": "先看知识地图"},
+    ]
+    assert all(call.context["learning_preferences_applied"] for call in harness.invocations)
+
+
 def test_local_question_stays_with_node_and_keeps_shared_intent_intact():
     previous = Discussion(originalQuestion="何时该休息？", situation="", tension="原来的权衡",
                           outcome="", focus="继续还是暂停")

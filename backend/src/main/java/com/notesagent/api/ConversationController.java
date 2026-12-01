@@ -39,7 +39,7 @@ public class ConversationController {
     public record StudyStateRequest(String sessionId, String recitationId) {
     }
 
-    public record DialogueRequest(UUID conversationId, @NotBlank @Size(max = 2000) String text) {
+    public record DialogueRequest(UUID conversationId, UUID sessionId, @NotBlank @Size(max = 5000) String text) {
     }
 
     public record RenameRequest(@NotBlank @Size(max = 40) String title) {
@@ -56,12 +56,13 @@ public class ConversationController {
 
     @PostMapping("/respond")
     public Map<String, Object> respond(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
-        return dialogue.respond(request.conversationId(), request.text());
+        return dialogue.respond(request.conversationId(), request.sessionId(), request.text());
     }
+
 
     @PostMapping(value = "/respond/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamDialogue(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
-        return dialogue.stream(request.conversationId(), request.text());
+        return dialogue.stream(request.conversationId(), request.sessionId(), request.text());
     }
 
     @GetMapping("/respond/traces/{requestId}")
@@ -84,7 +85,7 @@ public class ConversationController {
     public ResponseEntity<Void> updatePlan(@PathVariable UUID id, @PathVariable UUID messageId,
                                             @RequestBody PlanStateRequest request) {
         UUID sessionId = request.sessionId();
-        conversations.updatePlan(id, messageId, sessionId == null ? "cancelled" : "done", sessionId);
+        conversations.updatePlan(id, messageId, sessionId);
         return ResponseEntity.noContent().build();
     }
 

@@ -60,6 +60,22 @@ class LearningIntent(BaseModel):
     version: int | None = Field(default=None, ge=1)
 
 
+class PreferenceSignal(BaseModel):
+    method: Literal["overview_first", "example_first", "shared_example", "step_by_step", "prerequisites_on_demand"]
+    supports: bool = Field(strict=True)
+    evidence: str = Field(min_length=2, max_length=200)
+
+    def grounded(self, text: str) -> bool:
+        quote = self.evidence.strip()
+        return len(quote) >= 2 and quote in text
+
+
+class LearningPreferences(BaseModel):
+    structure: str = Field(default="", max_length=300)
+    examples: str = Field(default="", max_length=300)
+    pace: str = Field(default="", max_length=300)
+
+
 class TeachingTask(BaseModel):
     goal: str = Field(max_length=200)
     why: str = Field(max_length=300)
@@ -93,6 +109,25 @@ class PrerequisiteEvidence(BaseModel):
     relations: list[str] = Field(max_length=6)
 
 
+class ReturnPoint(BaseModel):
+    id: uuid.UUID
+    question: str = Field(min_length=1, max_length=2000)
+    stepNumber: int | None = Field(default=None, ge=1, le=6)
+    prerequisite: str = Field(min_length=1, max_length=100)
+
+
+class PlanningDependency(BaseModel):
+    from_: str = Field(alias="from", max_length=200)
+    to: str = Field(max_length=200)
+    type: Literal["prerequisite"]
+
+
+class PlanningEvidence(BaseModel):
+    goal: str = Field(max_length=200)
+    terms: list[TermRef] = Field(max_length=17)
+    dependencies: list[PlanningDependency] = Field(max_length=16)
+
+
 class Facts(BaseModel):
     term: TermFact
     anchors: list[TermRef] = Field(default_factory=list, max_length=32)
@@ -104,7 +139,10 @@ class Facts(BaseModel):
     recent_turns: list[RecentTurn] = Field(default_factory=list, max_length=8)
     teaching_task: TeachingTask | None = None
     learning_intent: LearningIntent | None = None
+    learning_preferences: LearningPreferences | None = None
     node_understanding: NodeUnderstanding | None = None
+    return_point: ReturnPoint | None = None
+    planning_evidence: PlanningEvidence | None = None
     mechanism_steps: list[MechanismStep] = Field(default_factory=list, max_length=6)
     prerequisite_evidence: PrerequisiteEvidence | None = None
     revision_feedback: str | None = Field(default=None, max_length=2000)
@@ -180,6 +218,8 @@ class Answer(BaseModel):
     lookup_prerequisite: str | None = Field(default=None, min_length=1, max_length=100)
     learning_diagnosis: LearningDiagnosis | None = None
     node_correction: NodeCorrection | None = None
+    resume_evidence: str | None = Field(default=None, min_length=2, max_length=120)
+    preference_signal: PreferenceSignal | None = None
 
 
 class SuspectedTerm(BaseModel):
@@ -217,6 +257,13 @@ class Usage(BaseModel):
     latency_ms: int = Field(default=0, ge=0)
 
 
+class ModelCall(BaseModel):
+    role: Literal["study_plan", "node", "note"]
+    tokens_in: int = Field(ge=0)
+    tokens_out: int = Field(ge=0)
+    cached_tokens: int | None = Field(default=None, ge=0)
+
+
 class Trace(BaseModel):
     prompt_version: str
     model: str
@@ -235,4 +282,10 @@ class AgentResponse(BaseModel):
     payload: Proposal | Judgement | PlanProposal | Answer | AuditResult | NoteResult | None = None
     error: ErrorBody | None = None
     usage: Usage | None = None
+    model_calls: list[ModelCall] = Field(default_factory=list)
     trace: Trace | None = None
+    tool_trace: dict | None = None
+    expanded_prerequisite: str | None = None
+    graph_match: bool = False
+    tool_materials: list[dict] = Field(default_factory=list)
+    baseline_plan: PlanProposal | None = None

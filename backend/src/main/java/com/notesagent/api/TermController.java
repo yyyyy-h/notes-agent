@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -63,8 +64,9 @@ public class TermController {
 
     /** 为这个术语生成笔记草稿（用最近的讲解原文）。 */
     @PostMapping("/{id}/note-draft")
-    public Map<String, Object> noteDraft(@PathVariable UUID id) {
-        return noteDrafts.createDraft(id);
+    public Map<String, Object> noteDraft(@PathVariable UUID id,
+                                        @RequestHeader(name = "Idempotency-Key", required = false) UUID operationId) {
+        return noteDrafts.createDraft(id, operationId == null ? UUID.randomUUID() : operationId);
     }
 
     /** 把 sourceTermId 合并进本术语（有依赖关系或有复述记录则拒绝）。 */

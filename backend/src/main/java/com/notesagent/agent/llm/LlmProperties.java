@@ -11,7 +11,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "llm")
 public class LlmProperties {
 
-    /** 是否启用真实模型判定。false → 使用 BlockedJudge（fail-closed）。 */
+    /** 是否启用模型调用。关闭时，Python Workflow 将未能判定的复述标记为阻塞。 */
     private boolean enabled = false;
 
     private String baseUrl = "https://api.deepseek.com";

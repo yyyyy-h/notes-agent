@@ -58,18 +58,30 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export type DialogueStage = 'planner' | 'node' | 'compression';
+export type StudyAction = 'recite' | 'note_current' | 'note_previous' | 'teach' | 'confirm' | 'advance' | 'retry';
+export type LearningPreferences = { structure: string; examples: string; pace: string };
+export type LearningPreferenceSuggestion = {
+  field: keyof LearningPreferences; text: string; conversations: number; evidence: string[];
+};
+export const getLearningPreferences = () => api<LearningPreferences>('/api/learning-preferences');
+export const getLearningPreferenceSuggestions = () =>
+  api<LearningPreferenceSuggestion[]>('/api/learning-preferences/suggestions');
+export const saveLearningPreferences = (preferences: LearningPreferences) =>
+  api<LearningPreferences>('/api/learning-preferences', { method: 'PUT', body: JSON.stringify(preferences) });
+
 export type HarnessCall = {
-  role: DialogueStage;
-  status: string;
+  role: DialogueStage | 'intent' | 'note' | 'study_plan';
+  status?: string;
   tokens_in: number;
   tokens_out: number;
   cached_tokens?: number | null;
-  context: {
+  context?: {
     budget: number;
     system_tokens: number;
     context_tokens: number;
     history_tokens: number;
     history_truncated?: boolean;
+    learning_preferences_applied?: boolean;
     intent_revision?: { version: number };
     node_understanding?: {
       read_version?: number;
@@ -85,18 +97,21 @@ export type HarnessCall = {
 };
 
 type DialogueReply = (
-  { action: 'reply'; answer: string } | { action: 'study'; goal: string; studyHandoffId?: string }
+  { action: 'reply'; answer: string; materialReferences?: NoteReference[]; meta?: string;
+    toolTrace?: { status: string } }
+  | { action: 'study'; goal: string; studyHandoffId?: string }
+  | { action: 'workflow'; studyAction: StudyAction }
 ) & { usage?: HarnessCall[] };
 
 export async function respondToDialogue(text: string, conversationId: string | undefined,
-                                        onStage: (stage: DialogueStage) => void): Promise<DialogueReply> {
+                                        onStage: (stage: DialogueStage) => void, sessionId?: string): Promise<DialogueReply> {
   const token = getToken();
   const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
   if (token !== null) headers.set('Authorization', `Bearer ${token}`);
   const response = await fetch('/api/conversations/respond/stream', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ text, conversationId }),
+    body: JSON.stringify({ text, conversationId, sessionId }),
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({})) as { code?: string; message?: string };
@@ -239,6 +254,7 @@ export type TeachStreamHandlers = {
     /** 本次讲解参考了哪些笔记（RAG 命中） */
     materials?: string[];
     materialReferences?: NoteReference[];
+    usage?: unknown;
   }) => void;
   onError: (code: string, message: string, reason?: string) => void;
 };
@@ -324,6 +340,7 @@ function handleTeachEvent(event: string, data: string, handlers: TeachStreamHand
         newTermCount: Number(payload.newTermCount ?? 0),
         materials: (payload.materials as string[] | undefined) ?? [],
         materialReferences: payload.materialReferences as NoteReference[] | undefined,
+        usage: payload.usage,
       });
     } else if (event === 'error') {
       handlers.onError(String(payload.code ?? 'AGENT_ERROR'), String(payload.message ?? '未知错误'),
@@ -369,7 +386,7 @@ export const getSimilar = (termId: string, k = 1, threshold = 0.7) =>
   );
 
 /** 为术语生成笔记草稿（用最近一次讲解原文） */
-export const createNoteDraft = (termId: string) =>
+export const createNoteDraft = (termId: string, operationId: string) =>
   api<{
     noteId: string;
     title: string;
@@ -377,7 +394,11 @@ export const createNoteDraft = (termId: string) =>
     concepts: string[];
     relations: string[];
     status: string;
-  }>(`/api/terms/${termId}/note-draft`, { method: 'POST' });
+    usage?: unknown;
+  }>(`/api/terms/${termId}/note-draft`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': operationId },
+  });
 
 /** 采用草稿：笔记转正 + 概念/关系入图谱 */
 export const adoptNote = (noteId: string) =>
@@ -401,7 +422,13 @@ export const ask = (termId: string, question: string, mode: 'brief' | 'deep' = '
     mode: string;
     warnings?: string[];
     expandedPrerequisite?: string;
+    toolTrace?: {
+      callId: string; tool: string; version: number; status: string; elapsedMs: number;
+    };
+    savedReturnPoint?: boolean;
+    resumedOriginalLesson?: boolean;
     nodeCorrectionVersion?: number;
+    usage?: unknown;
     materials?: string[];
     materialReferences?: NoteReference[];
   }>(
@@ -431,7 +458,7 @@ export type Plan = {
 
 /** 让 Agent 规划一条学习路径（不落库）。 */
 export const proposeGoal = (goal: string, conversationId?: string, studyHandoffId?: string) =>
-  api<{ goal: string; plan: Plan }>('/api/goals/propose', {
+  api<{ goal: string; plan: Plan; usage?: unknown }>('/api/goals/propose', {
     method: 'POST',
     body: JSON.stringify({ goal, conversationId, studyHandoffId }),
   });

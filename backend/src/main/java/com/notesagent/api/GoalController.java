@@ -53,9 +53,10 @@ public class GoalController {
         PlanPort.Plan plan = goals.propose(request.goal(), request.conversationId(), request.studyHandoffId());
         var payload = new java.util.LinkedHashMap<>(toJson(plan));
         if (request.studyHandoffId() != null) payload.put("studyHandoffId", request.studyHandoffId());
-        return Map.of(
-                "goal", request.goal(),
-                "plan", payload);
+        if (plan.toolTrace() != null) payload.put("toolTrace", plan.toolTrace());
+        var result = new java.util.LinkedHashMap<String, Object>(Map.of("goal", request.goal(), "plan", payload));
+        if (plan.usage() != null && plan.usage().isArray()) result.put("usage", plan.usage());
+        return result;
     }
 
     @PostMapping("/apply")

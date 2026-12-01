@@ -1,6 +1,6 @@
 package com.notesagent.api;
 
-import com.notesagent.study.SessionService;
+import com.notesagent.study.StudyWorkflowClient;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.util.Map;
@@ -20,9 +20,9 @@ public class SessionController {
     public record StartSessionRequest(@NotNull UUID targetTermId) {
     }
 
-    private final SessionService sessions;
+    private final StudyWorkflowClient sessions;
 
-    public SessionController(SessionService sessions) {
+    public SessionController(StudyWorkflowClient sessions) {
         this.sessions = sessions;
     }
 

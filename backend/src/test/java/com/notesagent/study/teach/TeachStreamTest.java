@@ -10,7 +10,7 @@ import com.notesagent.agent.llm.LlmClient;
 import com.notesagent.agent.llm.LlmUnavailableException;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
-import com.notesagent.support.PostgresTestContainer;
+import com.notesagent.support.PythonWorkflowTestContainer;
 import com.notesagent.tenant.TenantContext;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -72,7 +72,7 @@ class TeachStreamTest {
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        PostgresTestContainer.registerProperties(registry);
+        PythonWorkflowTestContainer.registerProperties(registry);
     }
 
     private static final String PASSWORD = "correct-horse-1";

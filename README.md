@@ -92,6 +92,8 @@ docker compose --env-file .env.docker down             # 停止服务，保留�
 
 浏览器访问 Java 的默认端口 8080，Python 教学服务通过 Compose 内网连接。可在 `.env.docker` 中调整应用端口、模型与嵌入服务。默认配置用于本机开发。
 
+正式学习依赖 Python Workflow。Compose 会初始化教学数据库角色并配置两个服务的连接。单独部署时，需要先运行教学数据库初始化脚本，并在 Java 和 Python 配置同一个内部网关凭证 `TEACHING_SCENE_TOKEN`。
+
 ## 开发和验证
 
 | 目录 | 内容 |

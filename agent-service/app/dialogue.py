@@ -4,9 +4,10 @@ from typing import Annotated, Literal, Sequence
 import re
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from .contract import LearningIntent, NodeCorrection, NodeUnderstanding, RecentTurn
+from .contract import (LearningIntent, LearningPreferences, NodeCorrection, NodeUnderstanding, PreferenceSignal,
+                       RecentTurn, ReturnPoint, TeachingTask)
 from .harness import Harness, Invocation
 from .provider import LlmProvider, LlmUnavailable
 from .service import _extract_json
@@ -47,8 +48,21 @@ class DialogueTurn(RecentTurn):
     id: UUID | None = None
 
 
+class StudyNodeFacts(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    phase: str
+    definition: str | None = None
+    explanation: str | None = None
+    task: TeachingTask | None = None
+    understanding: NodeUnderstanding | None = None
+    returnPoint: ReturnPoint | None = None
+    newTermsRemaining: int = 0
+    previousLessonAvailable: bool = False
+    canDraftCurrent: bool = False
+
+
 class DialogueRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=2000)
+    text: str = Field(min_length=1, max_length=5000)
     recent: list[DialogueTurn | RecentTurn] = Field(default_factory=list)
     previous: Discussion | None = None
     nodeContext: NodeContext | None = None
@@ -57,6 +71,8 @@ class DialogueRequest(BaseModel):
     topicId: UUID | None = None
     nodeScopeId: UUID | None = None
     sourceMessageId: UUID | None = None
+    learning_preferences: LearningPreferences | None = None
+    studyNode: StudyNodeFacts | None = None
 
 
 class Decision(BaseModel):
@@ -83,25 +99,55 @@ class NodeReply(BaseModel):
     local: NodeContext
     change: PlanChange | None = None
     correction: NodeCorrection | None = None
+    preferenceSignal: PreferenceSignal | None = None
+    newTerms: list[PlanStep] = Field(default_factory=list, max_length=5)
+    resumeEvidence: str | None = Field(default=None, max_length=120)
+
+
+class NoteLookup(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    searchNotes: str = Field(min_length=1, max_length=200)
+
+
+class PrerequisiteLookup(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    lookupPrerequisite: str = Field(min_length=1, max_length=100)
+    evidence: str = Field(min_length=2, max_length=200)
+
+
+class StudyAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    studyAction: Literal["note_current", "note_previous", "teach", "recite", "confirm", "advance", "retry"]
+    evidence: str = Field(min_length=1, max_length=200)
 
 
 class DialogueResult(BaseModel):
-    action: Literal["reply", "study"]
+    action: Literal["reply", "study", "workflow"]
     answer: str | None = None
     goal: str | None = None
     studyIntent: LearningIntent | None = None
     discussion: Discussion | None = None
     nodeContext: NodeContext | None = None
     correction: NodeCorrection | None = None
+    preferenceSignal: PreferenceSignal | None = None
     resetNode: bool = False
     usage: list[Invocation] = Field(default_factory=list)
+    materialReferences: list[dict[str, str]] = Field(default_factory=list)
+    toolTrace: dict | None = None
+    studyAction: str | None = None
+    newTerms: list[str] = Field(default_factory=list)
+    resumeEvidence: str | None = None
+    expandedPrerequisite: str | None = None
 
 
 def _plan(harness: Harness, previous: Discussion | None, text: str,
-          recent: Sequence[RecentTurn] = (), change: PlanChange | None = None) -> Decision | None:
+          recent: Sequence[RecentTurn] = (), change: PlanChange | None = None,
+          preferences: LearningPreferences | None = None) -> Decision | None:
     context = {"text": text, "previous": previous.model_dump(mode="json") if previous else None,
                "recent": [turn.model_dump(exclude={"id"}) for turn in recent],
                "change": change.model_dump() if change else None}
+    if preferences:
+        context["learning_preferences"] = preferences.model_dump(exclude_defaults=True)
     sources = [text, *(turn.text for turn in recent if turn.role == "you")]
 
     def parse(raw):
@@ -112,7 +158,7 @@ def _plan(harness: Harness, previous: Discussion | None, text: str,
         return decision
 
     try:
-        return harness.invoke("planner", "dialogue-planner-v4", context, parse)
+        return harness.invoke("planner", "dialogue-planner-v5", context, parse)
     except (ValueError, LlmUnavailable):
         harness.outcome = "planner_fallback"
         return None
@@ -132,10 +178,10 @@ def _revision(harness: Harness, request: DialogueRequest, evidence: str, reason,
 def _open_frame(harness: Harness, request: DialogueRequest, decision: Decision | None,
                 reason: Literal["opened", "new_topic"] = "opened") -> Discussion:
     if not decision:
-        return Discussion(originalQuestion=request.text, situation="", tension="", outcome="")
+        return Discussion(originalQuestion=request.text[:2000], situation="", tension="", outcome="")
     values = decision.model_dump(exclude={"action", "scope"})
     values["evidence"] = decision.evidence.strip()
-    return Discussion(originalQuestion=request.text, **values,
+    return Discussion(originalQuestion=request.text[:2000], **values,
                       intentRevision=_revision(harness, request, values["evidence"], reason))
 
 
@@ -156,7 +202,7 @@ def _revise_frame(harness: Harness, request: DialogueRequest, frame: Discussion,
 
 def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: str,
           clarify: bool, local: NodeContext | None, memory=None,
-          understanding: NodeUnderstanding | None = None) -> NodeReply:
+          understanding: NodeUnderstanding | None = None, note_search=None, prerequisite_search=None):
     recent, recalled, memory_trace = memory if memory else (
         [turn.model_dump(exclude={"id"}) for turn in request.recent], [], {})
     context = {"text": request.text, "discussion": frame.model_dump(mode="json"),
@@ -167,41 +213,123 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
         context["recalled"] = recalled
     if understanding:
         context["confirmed_understanding"] = understanding.model_dump(mode="json")
-    return harness.invoke("node", "dialogue-node-v6", context,
-                          lambda raw: NodeReply.model_validate(_extract_json(raw)), memory_trace=memory_trace)
+    if request.learning_preferences:
+        context["learning_preferences"] = request.learning_preferences.model_dump(exclude_defaults=True)
+
+    if note_search:
+        context["can_search_notes"] = True
+    study_node = request.studyNode
+    if study_node:
+        context["study_node"] = study_node.model_dump(mode="json", exclude_none=True, exclude={"understanding"})
+        if study_node.understanding:
+            context["confirmed_understanding"] = study_node.understanding.model_dump(mode="json")
+        if prerequisite_search:
+            context["can_lookup_prerequisite"] = True
+
+    def parse(raw, allow_lookup=False):
+        # Some providers emit real line breaks inside the Markdown answer string.
+        payload = _extract_json(raw, strict=False)
+        if isinstance(payload, dict) and "studyAction" in payload:
+            if not study_node or not allow_lookup:
+                raise ValueError("Study action is unavailable")
+            action = StudyAction.model_validate(payload)
+            phases = {"teach": "queued", "recite": "explained", "confirm": "judging",
+                      "advance": "confirmed", "retry": "blocked"}
+            permitted = {"note_current": study_node.canDraftCurrent,
+                         "note_previous": study_node.previousLessonAvailable}
+            evidence = action.evidence.strip()
+            if not evidence or evidence not in request.text or not permitted.get(
+                action.studyAction, phases.get(action.studyAction) == study_node.phase
+            ):
+                raise ValueError("Study action is not supported by current phase or user evidence")
+            return action
+        if isinstance(payload, dict) and "searchNotes" in payload:
+            if not allow_lookup or not note_search:
+                raise ValueError("Note search is unavailable or already used")
+            return NoteLookup.model_validate(payload)
+        if isinstance(payload, dict) and "lookupPrerequisite" in payload:
+            if not allow_lookup or not study_node or not prerequisite_search:
+                raise ValueError("Prerequisite search is unavailable or already used")
+            lookup = PrerequisiteLookup.model_validate(payload)
+            learner_texts = [request.text, *(turn.text for turn in request.recent if turn.role == "you")]
+            if (lookup.lookupPrerequisite.casefold() == study_node.name.strip().casefold()
+                    or not any(lookup.evidence in text for text in learner_texts)):
+                raise ValueError("Prerequisite lookup needs learner evidence and a different concept")
+            return lookup
+        if isinstance(payload, dict) and "preferenceSignal" in payload:
+            try:
+                signal = PreferenceSignal.model_validate(payload.pop("preferenceSignal"))
+                if signal.grounded(request.text):
+                    payload["preferenceSignal"] = signal
+            except ValueError:
+                pass
+        return NodeReply.model_validate(payload)
+
+    version = "dialogue-node-v10" if note_search or study_node else "dialogue-node-v8"
+    reply = harness.invoke("node", version, context, lambda raw: parse(raw, True),
+                           memory_trace=memory_trace)
+    if not isinstance(reply, (NoteLookup, PrerequisiteLookup)):
+        return reply, [], None
+
+    if isinstance(reply, NoteLookup):
+        data, trace = note_search(reply.searchNotes)
+    else:
+        data, trace = prerequisite_search(reply.lookupPrerequisite)
+    evidence = data.evidence if data and isinstance(reply, PrerequisiteLookup) else None
+    materials = data.materials if data else []
+    trace = {**trace, "used": bool(materials or evidence)}
+    if evidence and evidence.name:
+        trace["prerequisite"] = evidence.name
+    harness.invocations[-1].context["tool_call"] = trace
+    context.update(can_search_notes=False, can_lookup_prerequisite=False, note_search={
+        "status": trace["status"],
+        "materials": [{"source": item.source, "text": item.text} for item in materials],
+        "prerequisite": evidence.model_dump() if evidence else None,
+    })
+    reply = harness.invoke("node", version, context, parse, memory_trace=memory_trace)
+    references = [{"noteId": item.noteId, "title": item.source} for item in materials if item.noteId]
+    return reply, references, trace
 
 
 def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | None = None,
-            load_memory=None, understanding: NodeUnderstanding | None = None) -> DialogueResult:
+            load_memory=None, understanding: NodeUnderstanding | None = None, note_search=None,
+            prerequisite_search=None) -> DialogueResult:
     harness = harness or Harness(provider, request.requestId)
     previous = request.previous if request.previous and not request.previous.resolved else None
-    if previous and re.fullmatch(r"(?:这个问题|这件事)(?:我)?(?:已经)?(?:解决了|想清楚了)[。！!]*", request.text.strip()):
+    formal = request.studyNode is not None and request.studyNode.phase != "discussion"
+    if not formal and previous and re.fullmatch(r"(?:这个问题|这件事)(?:我)?(?:已经)?(?:解决了|想清楚了)[。！!]*", request.text.strip()):
         harness.outcome = "resolved"
         return DialogueResult(action="reply", answer="好，这个问题就到这里。",
                               discussion=previous.model_copy(update={"resolved": True}))
-    decision = _plan(harness, previous, request.text, request.recent) \
-        if previous is None else None
+    decision = _plan(harness, previous, request.text, request.recent, preferences=request.learning_preferences) \
+        if previous is None and not formal else None
 
     frame = previous if previous else _open_frame(harness, request, decision)
-    reply = _node(harness, request, frame, frame.focus or "结合用户本轮表达回应当前卡点。",
-                  bool(decision and decision.action == "clarify"), request.nodeContext if previous else None,
-                  load_memory() if load_memory else None, understanding if previous else None)
+    reply, references, tool_trace = _node(
+        harness, request, frame, frame.focus or "结合用户本轮表达回应当前卡点。",
+        bool(decision and decision.action == "clarify"), request.nodeContext if previous else None,
+        load_memory() if load_memory else None, understanding if previous else None, note_search, prerequisite_search,
+    )
+    if isinstance(reply, StudyAction):
+        harness.outcome = "workflow"
+        return DialogueResult(action="workflow", studyAction=reply.studyAction)
     local = reply.local
+    signal = reply.preferenceSignal
     correction = reply.correction
     if correction:
         quote = correction.evidence.strip()
         correction = correction.model_copy(update={"evidence": quote}) if len(quote) >= 2 and quote in request.text else None
-    reset_node = previous is None
+    reset_node = previous is None and not formal
     outcome = "local" if previous else "opened"
     change = reply.change
     if correction and change and change.kind in ("core_confusion", "progress"):
         evidence = change.evidence.strip()
         if evidence in correction.evidence or correction.evidence in evidence:
             change = None
-    if change and change.evidence.strip() and change.evidence.strip() in request.text \
+    if not formal and change and change.evidence.strip() and change.evidence.strip() in request.text \
             and (previous is not None or change.kind == "study"):
         # The planner sees only the grounded feedback and the shared discussion frame.
-        revised = _plan(harness, frame, change.evidence.strip(), change=change)
+        revised = _plan(harness, frame, change.evidence.strip(), change=change, preferences=request.learning_preferences)
         if change.kind == "study" and revised and revised.action == "study":
             harness.outcome = "study"
             shared = frame
@@ -215,7 +343,7 @@ def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | 
                 version=revision.version if revision else None,
                 sourceMessageId=revision.source_message_id if revision else None,
             )
-            return DialogueResult(action="study", goal=revised.focus[:200], studyIntent=intent)
+            return DialogueResult(action="study", goal=revised.focus[:200], studyIntent=intent, preferenceSignal=signal)
         if change.kind != "study" and revised and revised.action != "study":
             new_topic = change.kind == "new_topic" and revised.scope == "new"
             updated = _revise_frame(harness, request, frame, change, revised)
@@ -227,5 +355,13 @@ def respond(request: DialogueRequest, provider: LlmProvider, harness: Harness | 
         harness.outcome = outcome
     if correction:
         local = local.model_copy(update={"confusion": correction.blocker})
+    new_terms = []
+    if formal and request.studyNode:
+        known_name = request.studyNode.name.casefold()
+        new_terms = [name for name in dict.fromkeys(reply.newTerms)
+                     if name.casefold() != known_name and name in reply.answer][:request.studyNode.newTermsRemaining]
     return DialogueResult(action="reply", answer=reply.answer.strip(), discussion=frame, nodeContext=local,
-                          resetNode=reset_node, correction=correction)
+                          resetNode=reset_node, correction=correction, preferenceSignal=signal,
+                          materialReferences=references, toolTrace=tool_trace, newTerms=new_terms,
+                          resumeEvidence=reply.resumeEvidence,
+                          expandedPrerequisite=tool_trace.get("prerequisite") if tool_trace else None)

@@ -22,7 +22,7 @@ public class StudyWorkflowClient {
     private static final String PREFIX = "/internal/teaching/workflow";
     private static final ParameterizedTypeReference<Map<String, Object>> RESULT = new ParameterizedTypeReference<>() {};
 
-    private final boolean enabled;
+    private final boolean configured;
     private final boolean judgeEnabled;
     private final RestClient client;
     private final RestClient judgeClient;
@@ -35,15 +35,11 @@ public class StudyWorkflowClient {
     }
 
     public StudyWorkflowClient(@Value("${agent.base-url}") String baseUrl,
-                               @Value("${TEACHING_WORKFLOW_ENABLED:false}") boolean enabled,
                                @Value("${TEACHING_SCENE_TOKEN:}") String token,
                                @Value("${llm.enabled:false}") boolean judgeEnabled,
                                @Value("${llm.timeout-seconds:60}") int judgeTimeout,
                                ObjectMapper mapper) {
-        if (enabled && token.isBlank()) {
-            throw new IllegalStateException("教学 Workflow 需要配置内部网关凭证");
-        }
-        this.enabled = enabled;
+        this.configured = !token.isBlank();
         this.judgeEnabled = judgeEnabled;
         this.mapper = mapper;
         client = createClient(baseUrl, token, Duration.ofSeconds(8));
@@ -56,10 +52,6 @@ public class StudyWorkflowClient {
         factory.setReadTimeout(timeout);
         return RestClient.builder().baseUrl(baseUrl).requestFactory(factory)
                 .defaultHeaders(headers -> headers.setBearerAuth(token)).build();
-    }
-
-    public boolean enabled() {
-        return enabled;
     }
 
     public Map<String, Object> start(UUID target) {
@@ -94,6 +86,7 @@ public class StudyWorkflowClient {
 
     private Map<String, Object> request(RestClient transport, HttpMethod method, String path, Object body,
                                         Object... variables) {
+        if (!configured) throw unavailable();
         try {
             var request = transport.method(method).uri(PREFIX + path, variables)
                     .header("X-Owner-Id", TenantContext.require().toString());
@@ -120,6 +113,10 @@ public class StudyWorkflowClient {
         } catch (RestClientException ignored) {
             // The client can retry. The gateway never attempts the same write locally.
         }
-        throw new ApiException(503, "WORKFLOW_UNAVAILABLE", "教学流程暂不可用，请稍后重试");
+        throw unavailable();
+    }
+
+    private static ApiException unavailable() {
+        return new ApiException(503, "WORKFLOW_UNAVAILABLE", "教学流程暂不可用，请稍后重试");
     }
 }

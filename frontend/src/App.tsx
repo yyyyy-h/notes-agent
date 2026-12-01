@@ -6,6 +6,7 @@ import {
   listConversations,
 } from './api/client';
 import ChatView from './views/ChatView';
+import LearningPreferencesDialog from './components/LearningPreferencesDialog';
 import AppRail, { type RailView } from './components/AppRail';
 import ConversationSidebar from './views/ConversationSidebar';
 import DashboardView from './views/DashboardView';
@@ -22,6 +23,7 @@ const ACTIVE_CONVERSATION_KEY = 'notes-agent.activeConversation';
  * 会话存在服务端，换设备/刷新都能读回来（V8）。
  */
 export default function App() {
+  const [showPreferences, setShowPreferences] = useState(false);
   const [loggedIn, setLoggedIn] = useState(getToken() !== null);
   const [view, setView] = useState<RailView>('chat');
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -118,6 +120,7 @@ export default function App() {
 
   return (
     <div className="shell">
+      {showPreferences && <LearningPreferencesDialog onClose={() => setShowPreferences(false)} />}
       {/* 一级导航：知识库入口只在这里，不在对话侧栏、也不在页面右上角 */}
       <AppRail view={view} onChange={(next) => {
         setShowConversations(false);
@@ -168,6 +171,7 @@ export default function App() {
                         onClick={() => setShowConversations((open) => !open)}>
                   {showConversations ? '关闭列表' : '对话列表'}
                 </button>
+                <button className="ghost" onClick={() => setShowPreferences(true)}>学习偏好</button>
                 <button className="ghost" onClick={logout}>退出登录</button>
               </>
             )}

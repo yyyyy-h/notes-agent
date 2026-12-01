@@ -3039,3 +3039,60 @@ button.ghost {
   }
 }
 
+.learning-preferences-dialog {
+  width: min(440px, calc(100% - 28px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.learning-preferences-dialog::backdrop {
+  background: rgb(20 35 29 / 35%);
+}
+
+.learning-preferences-dialog h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.learning-preferences-dialog p {
+  color: var(--muted);
+}
+
+.learning-preferences-dialog label {
+  display: grid;
+  gap: 4px;
+  margin-block: 12px;
+}
+
+.learning-preferences-dialog textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.learning-preferences-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.learning-preference-suggestion {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.learning-preference-suggestion summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.learning-preference-suggestion blockquote {
+  margin-inline: 12px 0;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--border);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}

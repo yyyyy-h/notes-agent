@@ -7,16 +7,16 @@ from __future__ import annotations
 
 import os
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import prompts, service
+from . import note_tool, prompts, service, tool_harness
 from .contract import AgentRequest, AgentResponse
 from .embedding import EmbeddingUnavailable, SiliconFlowEmbedding
 from .provider import DeepSeekProvider, LlmProvider, LlmUnavailable
 from .study_workflow import WorkflowError
-from .teaching_api import router as teaching_router
+from .teaching_api import gateway_owner, router as teaching_router
 
 app = FastAPI(title="notes-agent agent-service", version="0.1.0")
 app.include_router(teaching_router)
@@ -63,9 +63,9 @@ def teach(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> A
     return service.run(req.model_copy(update={"role": "proposer"}), provider)
 
 
-@app.post("/v1/note", response_model=AgentResponse)
-def note(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
-    return service.run(req.model_copy(update={"role": "note"}), provider)
+@app.post("/v1/note", response_model=AgentResponse, dependencies=[Depends(gateway_owner)])
+def note(req: note_tool.NoteRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
+    return note_tool.run(req, provider)
 
 
 @app.post("/v1/audit", response_model=AgentResponse)
@@ -84,13 +84,15 @@ def embed(request: EmbedRequest) -> EmbedResponse:
 
 
 @app.post("/v1/ask", response_model=AgentResponse)
-def ask(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
-    return service.run(req.model_copy(update={"role": "ask"}), provider)
+def ask(req: AgentRequest, provider: LlmProvider = Depends(get_provider),
+        x_study_data_capability: str | None = Header(default=None)) -> AgentResponse:
+    return tool_harness.run(req.model_copy(update={"role": "ask"}), provider, x_study_data_capability)
 
 
 @app.post("/v1/plan", response_model=AgentResponse)
-def plan(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
-    return service.run(req.model_copy(update={"role": "plan"}), provider)
+def plan(req: AgentRequest, provider: LlmProvider = Depends(get_provider),
+         x_study_data_capability: str | None = Header(default=None)) -> AgentResponse:
+    return tool_harness.run(req.model_copy(update={"role": "plan"}), provider, x_study_data_capability)
 
 
 @app.post("/v1/judge", response_model=AgentResponse)

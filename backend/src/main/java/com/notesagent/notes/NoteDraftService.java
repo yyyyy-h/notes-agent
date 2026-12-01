@@ -1,5 +1,6 @@
 package com.notesagent.notes;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
 import com.notesagent.study.StepRepository;
@@ -10,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.StreamSupport;
 import org.springframework.stereotype.Service;
 
 /**
@@ -24,14 +26,16 @@ public class NoteDraftService {
     private final NoteRepository notes;
     private final TermRepository terms;
     private final StepRepository steps;
+    private final NoteDraftOperations operations;
     private final ObjectMapper mapper = new ObjectMapper();
 
     public NoteDraftService(NotePort port, NoteRepository notes, TermRepository terms,
-                            StepRepository steps) {
+                            StepRepository steps, NoteDraftOperations operations) {
         this.port = port;
         this.notes = notes;
         this.terms = terms;
         this.steps = steps;
+        this.operations = operations;
     }
 
     /**
@@ -39,8 +43,25 @@ public class NoteDraftService {
      *
      * <p>讲解原文存在 session_steps 里，所以刷新后也能生成，不依赖前端传回。
      */
-    public Map<String, Object> createDraft(UUID termId) {
+    public Map<String, Object> createDraft(UUID termId, UUID operationId) {
         UUID ownerId = TenantContext.require();
+        var claim = operations.claim(ownerId, operationId, termId);
+        if (claim.noteId() != null) {
+            return readDraft(ownerId, claim.noteId());
+        }
+        try {
+            return generateAndSave(ownerId, termId, operationId, claim.leaseId());
+        } catch (RuntimeException cause) {
+            try {
+                operations.release(ownerId, operationId, claim.leaseId());
+            } catch (RuntimeException releaseFailure) {
+                cause.addSuppressed(releaseFailure);
+            }
+            throw cause;
+        }
+    }
+
+    private Map<String, Object> generateAndSave(UUID ownerId, UUID termId, UUID operationId, UUID leaseId) {
         if (!port.enabled()) {
             throw new ApiException(503, "NOTE_DISABLED", "笔记生成未启用");
         }
@@ -61,7 +82,7 @@ public class NoteDraftService {
                 .limit(8)
                 .toList();
 
-        NotePort.Draft draft = port.generate(termName, explanation, anchors);
+        NotePort.Draft draft = port.generate(operationId, termName, explanation, anchors);
 
         UUID noteId = UUID.randomUUID();
         String extraction = toJson(Map.of(
@@ -73,22 +94,45 @@ public class NoteDraftService {
                         .map(r -> Map.of("from", r.from(), "to", r.to(),
                                 "type", r.type(), "why", r.why() == null ? "" : r.why()))
                         .toList()));
-        String provenance = toJson(Map.of(
+        var provenanceFields = new LinkedHashMap<String, Object>(Map.of(
                 "source", "agent",
                 "prompt_version", draft.promptVersion(),
-                "model", draft.model()));
+                "model", draft.model(),
+                "operation_id", operationId));
+        if (draft.toolRun() != null) {
+            provenanceFields.put("tool", Map.of("name", "prepare_note_draft",
+                    "version", draft.toolRun().version(), "call_id", draft.toolRun().callId(),
+                    "elapsed_ms", draft.toolRun().elapsedMs()));
+        }
+        String provenance = toJson(provenanceFields);
 
-        notes.insertDraft(noteId, ownerId, draft.title(), draft.body(), termId,
-                extraction, provenance);
+        operations.complete(ownerId, operationId, leaseId, noteId,
+                () -> notes.insertDraft(noteId, ownerId, draft.title(), draft.body(), termId, extraction, provenance));
+        var result = readDraft(ownerId, noteId);
+        if (draft.usage() != null && draft.usage().isArray()) result.put("usage", draft.usage());
+        return result;
+    }
+
+    private Map<String, Object> readDraft(UUID ownerId, UUID noteId) {
+        var note = notes.findRaw(ownerId, noteId)
+                .orElseThrow(() -> new ApiException(404, "NOTE_DRAFT_REMOVED", "这份笔记草稿已删除"));
+        JsonNode extraction;
+        try {
+            extraction = mapper.readTree((String) note.get("extraction"));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("笔记抽取数据无效", e);
+        }
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("noteId", noteId.toString());
-        body.put("title", draft.title());
-        body.put("body", draft.body());
-        body.put("concepts", draft.concepts().stream().map(NotePort.Concept::name).toList());
-        body.put("relations", draft.relations().stream()
-                .map(r -> r.from() + " -[" + r.type() + "]-> " + r.to()).toList());
-        body.put("status", "draft");
+        body.put("title", note.get("title"));
+        body.put("body", note.get("body"));
+        body.put("concepts", StreamSupport.stream(extraction.path("concepts").spliterator(), false)
+                .map(c -> c.path("name").asText()).toList());
+        body.put("relations", StreamSupport.stream(extraction.path("relations").spliterator(), false)
+                .map(r -> r.path("from").asText() + " -[" + r.path("type").asText()
+                        + "]-> " + r.path("to").asText()).toList());
+        body.put("status", note.get("status"));
         return body;
     }
 

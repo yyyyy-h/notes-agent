@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service;
  * 待解释队列 —— **派生视图**，不落表（V10）。
  *
  * <p>队列 = "状态为 queued 的术语"。真相只有一份：`terms.status`。
- * 教学顺序**不由队列决定**，而是由计划图的拓扑排序决定（SessionService）。
+ * 教学顺序**不由队列决定**，而是由计划图的拓扑排序决定（Python Workflow）。
  *
  * <p>入队的唯一副作用是把 `unknown` 推进为 `queued`——
  * 这正是规则 3「先入队，再解释」在数据上的落点。
@@ -44,7 +44,7 @@ public class QueueService {
         if (status == null || !"unknown".equals(status)) {
             return;
         }
-        states.transition(ownerId, termId, "unknown", "queued");
+        states.enqueue(ownerId, termId);
     }
 
     /**
@@ -65,7 +65,7 @@ public class QueueService {
             throw new ApiException(409, "INVALID_TRANSITION",
                     "只有未入队（unknown）的术语可以入队，当前状态: " + status);
         }
-        if (!states.transition(ownerId, termId, "unknown", "queued")) {
+        if (!states.enqueue(ownerId, termId)) {
             throw new ApiException(409, "INVALID_TRANSITION", "状态已被并发修改，请刷新");
         }
 

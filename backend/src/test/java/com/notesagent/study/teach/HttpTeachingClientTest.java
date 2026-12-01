@@ -35,7 +35,8 @@ class HttpTeachingClientTest {
         });
         server.start();
         try {
-            var client = new HttpTeachingClient("http://127.0.0.1:" + server.getAddress().getPort(), 3);
+            var preferences = org.mockito.Mockito.mock(com.notesagent.study.LearningPreferences.Store.class);
+            var client = new HttpTeachingClient(preferences, "http://127.0.0.1:" + server.getAddress().getPort(), 3);
             var term = new Term(UUID.randomUUID(), UUID.randomUUID(), "比较预期值", "queued", 1,
                     null, null, null, List.of());
             var proposal = client.propose(term, "CAS", 1, "重写提示",

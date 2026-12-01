@@ -10,7 +10,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
-import com.notesagent.support.PostgresTestContainer;
+import com.notesagent.support.PythonWorkflowTestContainer;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -25,8 +25,7 @@ import org.springframework.test.web.servlet.MvcResult;
 /**
  * fail-closed 验证（D6）：**没有真实判定服务时，系统必须卡住，而不是放行**。
  *
- * <p>这里刻意不注入任何判定桩，走生产默认的 {@code BlockedJudge}。
- * 如果哪天有人为了"让流程跑通"把默认实现改成 pass，这个测试会立刻红。
+ * <p>判定关闭时，真实 Python Workflow 必须返回阻塞。
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -34,7 +33,7 @@ class FailClosedTest {
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        PostgresTestContainer.registerProperties(registry);
+        PythonWorkflowTestContainer.registerProperties(registry);
     }
 
     private static final String PASSWORD = "correct-horse-1";

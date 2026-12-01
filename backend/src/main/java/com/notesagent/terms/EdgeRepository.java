@@ -81,4 +81,21 @@ public class EdgeRepository {
                 order by layer, type_code, from_term_id limit 6
                 """, MAPPER, ownerId, first, second, second, first));
     }
+
+    public List<EdgeRow> prerequisitesOf(UUID owner, UUID goal) {
+        return tenantJdbc.readInTenant(owner, jdbc -> jdbc.query("""
+                with direct as (
+                    select id, layer, type_code, from_term_id, to_term_id from app.edges
+                    where owner_id = ? and to_term_id = ? and status = 'active' and type_code = 'prerequisite'
+                    order by layer, id limit 8
+                ), indirect as (
+                    select id, layer, type_code, from_term_id, to_term_id from app.edges
+                    where owner_id = ? and to_term_id in (select from_term_id from direct)
+                      and status = 'active' and type_code = 'prerequisite'
+                    order by layer, id limit 8
+                )
+                select * from direct union select * from indirect
+                order by layer, from_term_id, to_term_id, id
+                """, MAPPER, owner, goal, owner));
+    }
 }

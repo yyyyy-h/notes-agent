@@ -1,5 +1,9 @@
 package com.notesagent.goal;
 
+import com.notesagent.study.LearningPreferences;
+import com.notesagent.study.StudyDataAccess;
+import com.notesagent.api.StudyDataController;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
@@ -27,17 +31,22 @@ import org.springframework.web.client.RestClient;
 @Component
 @ConditionalOnProperty(name = "agent.enabled", havingValue = "true")
 public class HttpPlanClient implements PlanPort {
+    private final LearningPreferences.Store preferences;
+    private final StudyDataAccess studyData;
 
     private static final Logger log = LoggerFactory.getLogger(HttpPlanClient.class);
 
     private final RestClient restClient;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public HttpPlanClient(@Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
+    public HttpPlanClient(LearningPreferences.Store preferences, StudyDataAccess studyData,
+                          @Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
                           @Value("${agent.timeout-seconds:60}") int timeoutSeconds) {
+        this.preferences = preferences;
+        this.studyData = studyData;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
-        factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
+        factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds * 2L + 5));
         this.restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
     }
 
@@ -62,6 +71,7 @@ public class HttpPlanClient implements PlanPort {
         body.put("locale", "zh-CN");
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", goal));
+        preferences.addTo(ownerId, facts);
         facts.put("anchors", existingTerms.stream().limit(32)
                 .map(t -> Map.of("name", t.name(), "status", t.status())).toList());
         if (learningIntent != null) facts.put("learning_intent", learningIntent);
@@ -73,9 +83,10 @@ public class HttpPlanClient implements PlanPort {
         body.put("facts", facts);
         body.put("constraints", Map.of("max_new_terms", 5));
 
-        try {
+        try (var grant = studyData.allowPlanning(ownerId)) {
             String raw = restClient.post()
                     .uri("/v1/plan")
+                    .header(StudyDataController.CAPABILITY, grant.token())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()
@@ -87,28 +98,34 @@ public class HttpPlanClient implements PlanPort {
                 throw new ApiException(503, "AGENT_PLAN_FAILED",
                         "规划服务未返回结果: " + root.path("error").path("message").asText());
             }
-            JsonNode payload = root.path("payload");
-
-            List<Node> nodes = new ArrayList<>();
-            payload.path("nodes").forEach(n -> nodes.add(new Node(
-                    n.path("name").asText(), n.path("status").asText("unknown"),
-                    n.path("why").asText(null), n.path("focus").asText(null), n.path("nextUse").asText(null))));
-
-            List<Edge> edges = new ArrayList<>();
-            payload.path("edges").forEach(e -> edges.add(new Edge(
-                    e.path("from").asText(), e.path("to").asText(),
-                    e.path("type").asText(), e.path("why").asText(null))));
-
-            List<String> order = new ArrayList<>();
-            payload.path("order").forEach(o -> order.add(o.asText()));
-
-            return new Plan(payload.path("goal").asText(""), nodes, edges, order,
-                    payload.path("rationale").asText(null));
+            Plan plan = readPlan(root.path("payload"));
+            JsonNode trace = root.path("tool_trace");
+            JsonNode baseline = root.path("baseline_plan");
+            return new Plan(plan.goal(), plan.nodes(), plan.edges(), plan.order(), plan.rationale(),
+                    trace.isObject() ? trace : null, baseline.isObject() ? readPlan(baseline) : null,
+                    root.path("model_calls"));
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
-            log.warn("规划服务调用失败: {}", e.getMessage());
-            throw new ApiException(503, "AGENT_UNAVAILABLE", "规划服务不可用：" + e.getMessage());
+            log.warn("规划服务调用失败: {}", e.getClass().getSimpleName());
+            throw new ApiException(503, "AGENT_UNAVAILABLE", "规划服务暂时不可用，请重试");
         }
+    }
+
+    private Plan readPlan(JsonNode payload) {
+        List<Node> nodes = new ArrayList<>();
+        payload.path("nodes").forEach(n -> nodes.add(new Node(
+                n.path("name").asText(), n.path("status").asText("unknown"),
+                n.path("why").asText(null), n.path("focus").asText(null), n.path("nextUse").asText(null))));
+
+        List<Edge> edges = new ArrayList<>();
+        payload.path("edges").forEach(e -> edges.add(new Edge(
+                e.path("from").asText(), e.path("to").asText(),
+                e.path("type").asText(), e.path("why").asText(null))));
+
+        List<String> order = new ArrayList<>();
+        payload.path("order").forEach(o -> order.add(o.asText()));
+
+        return new Plan(payload.path("goal").asText(""), nodes, edges, order, payload.path("rationale").asText(null));
     }
 }

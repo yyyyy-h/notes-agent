@@ -257,13 +257,20 @@ class StudyWorkflow:
             return result
 
     def change(self, term, action, session=None, reason=None):
+        if action == "abandon" and not (reason or "").strip():
+            raise WorkflowError(400, "REASON_REQUIRED", "搁置必须填写理由")
         with self._transaction() as conn:
             self._serialize(conn, f"term:{term}")
             status, version, *_ = self._term(conn, term)
             if action == "self-confirm" and status == "confirmed":
                 return {"termId": term, "status": status}
-            if action == "relearn" and (session is None or not self._session(conn, session)[3]):
-                raise WorkflowError(409, "BACKEDGE_DISABLED", "默认关闭重新学习")
+            if action == "relearn":
+                flag = conn.execute("""
+                    select back_edge_enabled from teaching_workflow.study_sessions
+                    where owner_id = %s and id = %s
+                    """, (self.owner, session)).fetchone()
+                if flag is None or not flag[0]:
+                    raise WorkflowError(409, "BACKEDGE_DISABLED", "默认关闭重新学习")
             following, source, allowed = {
                 "self-confirm": ("confirmed", "self", ("explained", "blocked")),
                 "retry": ("explained", None, ("blocked",)),

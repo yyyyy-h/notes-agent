@@ -5,10 +5,11 @@ import com.notesagent.chat.ConversationRepository;
 import com.notesagent.retrieval.Material;
 import com.notesagent.study.BudgetValidator;
 import com.notesagent.study.FormalNodeMemory;
+import com.notesagent.study.LearningPreferenceEvidence;
+import com.notesagent.study.PrerequisiteReturnPoints;
 import com.notesagent.study.StepRepository;
 import com.notesagent.study.TeachingSceneBridge;
 import com.notesagent.terms.Term;
-import com.notesagent.terms.EdgeRepository;
 import com.notesagent.terms.TermIntakeService;
 import com.notesagent.terms.TermNameNormalizer;
 import com.notesagent.terms.TermRepository;
@@ -22,9 +23,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -34,8 +32,11 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class AskService {
-    private static final Logger log = LoggerFactory.getLogger(AskService.class);
+    public record NodeFacts(String name, String phase, String definition, String explanation,
+                            com.notesagent.study.TeachingTask task, FormalNodeMemory.Understanding understanding,
+                            PrerequisiteReturnPoints.Point returnPoint, int newTermsRemaining) {}
 
+    public record StudyNode(UUID termId, FormalNodeMemory.Snapshot snapshot, int used, NodeFacts facts) {}
     private final AnswerPort port;
     private final TermRepository terms;
     private final TermIntakeService intake;
@@ -44,15 +45,17 @@ public class AskService {
     private final com.notesagent.retrieval.MaterialService materials;
     private final ConversationRepository conversations;
     private final com.notesagent.study.TeachingTask.Reader tasks;
-    private final EdgeRepository edges;
     private final TeachingSceneBridge scenes;
     private final FormalNodeMemory nodeMemory;
+    private final PrerequisiteReturnPoints returnPoints;
+    private final LearningPreferenceEvidence learningEvidence;
 
     public AskService(AnswerPort port, TermRepository terms, TermIntakeService intake,
                       StepRepository steps, BudgetValidator budget,
                       com.notesagent.retrieval.MaterialService materials, ConversationRepository conversations,
-                      com.notesagent.study.TeachingTask.Reader tasks, EdgeRepository edges, TeachingSceneBridge scenes,
-                      FormalNodeMemory nodeMemory) {
+                      com.notesagent.study.TeachingTask.Reader tasks, TeachingSceneBridge scenes,
+                      FormalNodeMemory nodeMemory, PrerequisiteReturnPoints returnPoints,
+                      LearningPreferenceEvidence learningEvidence) {
         this.port = port;
         this.terms = terms;
         this.intake = intake;
@@ -61,9 +64,10 @@ public class AskService {
         this.materials = materials;
         this.conversations = conversations;
         this.tasks = tasks;
-        this.edges = edges;
         this.scenes = scenes;
         this.nodeMemory = nodeMemory;
+        this.returnPoints = returnPoints;
+        this.learningEvidence = learningEvidence;
     }
 
     public Map<String, Object> ask(UUID termId, String question, String mode, UUID conversationId, UUID sourceMessageId) {
@@ -71,6 +75,18 @@ public class AskService {
         if (conversationId != null && conversations.title(ownerId, conversationId).isEmpty()) {
             throw new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在");
         }
+        StudyNode node = prepareNode(ownerId, conversationId, termId, null);
+        var facts = node.facts();
+        String normalizedMode = "deep".equals(mode) ? "deep" : "brief";
+        var refs = materials.forQuery(question, 3, conversationId);
+        var context = new AnswerPort.Context(facts.definition(), facts.explanation(),
+                recentTurns(ownerId, conversationId, question), refs, facts.task(),
+                null, facts.understanding(), facts.returnPoint(), termId);
+        AnswerPort.Answer answer = port.ask(ownerId, facts.name(), question, facts.newTermsRemaining(), normalizedMode, context);
+        return finish(ownerId, conversationId, sourceMessageId, question, normalizedMode, node, answer, refs);
+    }
+
+    public StudyNode prepareNode(UUID ownerId, UUID conversationId, UUID termId, String phaseOverride) {
         Term term = terms.findById(ownerId, termId)
                 .orElseThrow(() -> new ApiException(404, "TERM_NOT_FOUND", "术语不存在"));
         String display = term.names().stream().filter(Term.Name::canonical)
@@ -81,44 +97,44 @@ public class AskService {
                 .map(StepRepository.OpenStep::newTermCount).orElse(0);
         int remaining = Math.max(0, budget.maxNewTermsPerSegment() - used);
 
-        String normalizedMode = "deep".equals(mode) ? "deep" : "brief";
-        var refs = materials.forQuery(question, 3, conversationId);
         var understanding = nodeMemory.read(ownerId, conversationId, termId);
+        var sessionId = understanding.sessionId();
+        var returnPoint = returnPoints.read(ownerId, conversationId, sessionId, termId);
         var scene = scenes.key(ownerId, conversationId, termId).flatMap(scenes::read);
         String explanation = scene.map(TeachingSceneBridge.Scene::explanation)
                 .or(() -> conversationId == null ? java.util.Optional.empty()
                         : conversations.lessonExplanation(ownerId, conversationId, termId))
                 .or(() -> steps.latestExplanation(ownerId, termId))
                 .map(text -> limit(text, 6000)).orElse(null);
-        var context = new AnswerPort.Context(term.definition(), explanation,
-                recentTurns(ownerId, conversationId, question), refs,
+        var facts = new NodeFacts(display, phaseOverride == null ? term.status() : phaseOverride,
+                term.definition(), explanation,
                 scene.map(TeachingSceneBridge.Scene::task).orElseGet(() -> tasks.find(ownerId, conversationId, display)),
-                null, understanding.understanding());
-        AnswerPort.Answer answer = port.ask(ownerId, display, question, remaining, normalizedMode, context);
+                understanding.understanding(), returnPoint, remaining);
+        return new StudyNode(termId, understanding, used, facts);
+    }
+
+    public String currentPhase(UUID ownerId, UUID termId) {
+        return terms.findStatus(ownerId, termId).orElse("");
+    }
+
+    public Map<String, Object> finish(UUID ownerId, UUID conversationId, UUID sourceMessageId,
+                                      String question, String normalizedMode, StudyNode node,
+                                      AnswerPort.Answer answer, List<Material> refs) {
+        UUID termId = node.termId();
+        String display = node.facts().name();
+        int used = node.used();
+        var understanding = node.snapshot();
+        UUID sessionId = understanding.sessionId();
+        var returnPoint = node.facts().returnPoint();
         var correction = answer.correction();
-        String expandedPrerequisite = null;
-        String lookup = answer.lookupPrerequisite() == null ? "" : answer.lookupPrerequisite().strip();
-        if (!lookup.isBlank() && lookup.codePointCount(0, lookup.length()) <= 100) {
-            try {
-                if (!TermNameNormalizer.key(display).equals(TermNameNormalizer.key(lookup))) {
-                    var evidence = prerequisiteEvidence(ownerId, termId, display, lookup);
-                    var focusedRefs = mergeReferences(refs, materials.forQuery(lookup, 2));
-                    var focusedContext = new AnswerPort.Context(context.definition(), context.explanation(),
-                            context.history(), focusedRefs, context.teachingTask(), evidence, context.nodeUnderstanding());
-                    var focused = port.ask(ownerId, display, question, remaining, normalizedMode, focusedContext);
-                    if (!focused.answer().isBlank()) {
-                        answer = focused;
-                        if (focused.correction() != null) correction = focused.correction();
-                        refs = focusedRefs;
-                        expandedPrerequisite = lookup;
-                    }
-                }
-            } catch (ApiException e) {
-                log.warn("补前置生成失败，使用直接答复：{}", e.code());
-            } catch (DataAccessException | IllegalArgumentException e) {
-                log.warn("补前置资料不可用，使用直接答复：{}", e.getClass().getSimpleName());
-            }
-        }
+        var preferenceSignal = answer.preferenceSignal();
+        var toolRun = answer.toolRun();
+        String expandedPrerequisite = toolRun == null ? null : toolRun.expandedPrerequisite();
+        if (toolRun != null) refs = mergeReferences(refs, toolRun.materials());
+        var nextPoint = returnPoint == null && expandedPrerequisite != null && toolRun.graphMatch()
+                ? PrerequisiteReturnPoints.Point.open(question, expandedPrerequisite) : null;
+        String resumeQuote = answer.resumeEvidence() == null ? "" : answer.resumeEvidence().strip();
+        boolean resume = returnPoint != null && resumeQuote.length() >= 2 && question.contains(resumeQuote);
 
         // 答疑是用户主动追问：预算/未定义词都降级为**警告**，不整段失败
         List<String> warnings = new ArrayList<>();
@@ -161,31 +177,18 @@ public class AskService {
                 "materials", materials.titles(refs),
                 "materialReferences", materials.references(refs)));
         if (expandedPrerequisite != null) result.put("expandedPrerequisite", expandedPrerequisite);
+        if (toolRun != null) result.put("toolTrace", toolRun.trace());
+        if (answer.usage() != null && answer.usage().isArray()) result.put("usage", answer.usage());
+        if (resume && returnPoints.clear(ownerId, conversationId, sessionId, termId, returnPoint)) {
+            result.put("resumedOriginalLesson", true);
+        } else if (nextPoint != null && returnPoints.save(ownerId, conversationId, sessionId, termId, nextPoint)) {
+            result.put("savedReturnPoint", true);
+        }
         if (nodeMemory.save(ownerId, conversationId, termId, understanding, sourceMessageId, question, correction)) {
             result.put("nodeCorrectionVersion", understanding.version() + 1);
         }
+        learningEvidence.record(ownerId, conversationId, sourceMessageId, question, preferenceSignal);
         return result;
-    }
-
-    private AnswerPort.PrerequisiteEvidence prerequisiteEvidence(UUID ownerId, UUID currentTermId,
-                                                                 String currentName, String lookup) {
-        return terms.findTermIdByNameKey(ownerId, TermNameNormalizer.key(lookup))
-                .or(() -> terms.findByLookupKey(ownerId, TermNameNormalizer.lookupKey(lookup))
-                        .map(TermRepository.UnconfirmedName::termId))
-                .flatMap(id -> terms.findById(ownerId, id))
-                .filter(term -> !currentTermId.equals(term.id()))
-                .map(term -> {
-                    String name = term.names().stream().filter(Term.Name::canonical)
-                            .map(Term.Name::display).findFirst().orElse(lookup);
-                    List<String> relations = edges.between(ownerId, currentTermId, term.id()).stream()
-                            .map(edge -> (edge.from().equals(term.id()) ? name : currentName) + " → "
-                                    + (edge.to().equals(term.id()) ? name : currentName)
-                                    + "（" + edge.layer() + "/" + edge.typeCode() + "）")
-                            .toList();
-                    return new AnswerPort.PrerequisiteEvidence(lookup, name,
-                            term.definition() == null ? "" : limit(term.definition(), 1000), term.status(), relations);
-                })
-                .orElseGet(() -> new AnswerPort.PrerequisiteEvidence(lookup, "", "", "", List.of()));
     }
 
     private static List<Material> mergeReferences(List<Material> initial, List<Material> additional) {

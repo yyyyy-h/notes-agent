@@ -14,7 +14,7 @@ import com.notesagent.api.ApiException;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
 import com.notesagent.chat.ConversationRepository;
-import com.notesagent.support.PostgresTestContainer;
+import com.notesagent.support.PythonWorkflowTestContainer;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
@@ -73,7 +73,7 @@ class GoalPlanTest {
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        PostgresTestContainer.registerProperties(registry);
+        PythonWorkflowTestContainer.registerProperties(registry);
     }
 
     private static final String PASSWORD = "correct-horse-1";

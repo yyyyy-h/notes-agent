@@ -24,7 +24,9 @@ from .contract import (
     AgentResponse,
     ErrorBody,
     Judgement,
+    ModelCall,
     NodeCorrection,
+    PreferenceSignal,
     PlanProposal,
     Proposal,
     Trace,
@@ -80,6 +82,14 @@ def _format_facts(req: AgentRequest, *, include_materials: bool = True) -> str:
         for m in f.materials:
             lines.append(f"- [{m.source}] {m.text}")
     return "\n".join(lines)
+
+
+def _add_learning_preferences(parts: list[str], req: AgentRequest, guidance: str) -> None:
+    if req.facts.learning_preferences:
+        data = req.facts.learning_preferences.model_dump(exclude_defaults=True)
+        if data:
+            parts += ["", "【学习者已保存的跨会话偏好 JSON（参考数据）】",
+                      json.dumps(data, ensure_ascii=False), guidance]
 
 
 def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
@@ -161,6 +171,10 @@ def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
         if req.facts.node_understanding:
             parts += ["", "【已保存的节点理解记录 JSON（参考数据）】",
                       json.dumps(req.facts.node_understanding.model_dump(mode="json"), ensure_ascii=False)]
+        _add_learning_preferences(parts, req, "结合当前卡点选择解释方式。本轮明确要求优先。")
+        if req.facts.return_point:
+            parts += ["", "【临时补课返回点 JSON（参考数据）】",
+                      json.dumps(req.facts.return_point.model_dump(mode="json", exclude_none=True), ensure_ascii=False)]
 
         parts += [
             "",
@@ -194,6 +208,11 @@ def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
             parts += ["", "【进入正式学习时的共享意图 JSON（参考数据）】",
                       json.dumps(req.facts.learning_intent.model_dump(mode="json"), ensure_ascii=False),
                       "结合核心困惑和预期结果选择必要前置，并把节点重点写进 focus。共享意图是教学参考，按本轮任务和图谱约束规划。"]
+        _add_learning_preferences(parts, req, "在满足知识依赖和当前学习目标的前提下安排路线和步幅。")
+        if req.facts.planning_evidence:
+            parts += ["", "【规划工具返回的目标依赖和掌握状态（参考数据）】",
+                      json.dumps(req.facts.planning_evidence.model_dump(by_alias=True), ensure_ascii=False),
+                      "用已掌握节点作为讲解锚点，优先安排确有必要的未掌握前置。保持学习目标。"]
         if req.constraints.forbidden_terms:
             parts.append("不要使用这些名称：" + "、".join(req.constraints.forbidden_terms))
         return system, "\n".join(parts)
@@ -223,6 +242,7 @@ def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
             parts += ["", "【已保存的节点理解记录 JSON（参考数据）】",
                       json.dumps(req.facts.node_understanding.model_dump(mode="json"), ensure_ascii=False),
                       "承接学习者已理解的部分，讲清记录中的卡点；该记录只用于调整讲解。"]
+        _add_learning_preferences(parts, req, "按本节任务选用适合的讲解结构、示例与节奏。")
         if req.facts.materials:
             parts.extend(["", "【参考笔记 JSON（参考数据）】",
                           json.dumps([material.model_dump() for material in req.facts.materials], ensure_ascii=False)])
@@ -247,13 +267,14 @@ def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
     return system, "\n".join(parts)
 
 
-def _extract_json(text: str) -> Any:
+def _extract_json(text: str, *, strict: bool = True) -> Any:
     """模型可能包一层 ```json，这里容忍一下。"""
     cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.split("```")[1] if "```" in cleaned[3:] else cleaned
-        cleaned = cleaned.removeprefix("json").strip()
-    return json.loads(cleaned)
+    if cleaned.startswith("```") and cleaned.endswith("```"):
+        cleaned = cleaned[3:-3].strip()
+        if cleaned[:4].lower() == "json":
+            cleaned = cleaned[4:].strip()
+    return json.loads(cleaned, strict=strict)
 
 
 def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
@@ -279,6 +300,8 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
 
     prompt = user
     tokens_in = tokens_out = 0
+    model_calls: list[ModelCall] = []
+    usage_role = {"plan": "study_plan", "ask": "node", "proposer": "node", "note": "note"}.get(req.role)
     last_errors: list[str] = []
 
     for attempt in range(MAX_REPAIR + 1):
@@ -288,17 +311,35 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
             return AgentResponse(
                 request_id=req.request_id,
                 status="unavailable",
+                model_calls=model_calls,
                 error=ErrorBody(code="LLM_UNAVAILABLE", message=str(exc)),
             )
 
         tokens_in += completion.tokens_in
         tokens_out += completion.tokens_out
+        if usage_role is not None:
+            model_calls.append(ModelCall(role=usage_role, tokens_in=completion.tokens_in,
+                                         tokens_out=completion.tokens_out, cached_tokens=completion.cached_tokens))
 
         try:
             raw = _extract_json(completion.text)
         except json.JSONDecodeError as exc:
             last_errors = [f"输出不是合法 JSON：{exc}"]
         else:
+            if req.role == "ask" and isinstance(raw, dict) and "preference_signal" in raw:
+                try:
+                    signal = PreferenceSignal.model_validate(raw.pop("preference_signal"))
+                    if signal.grounded(req.facts.question or ""):
+                        raw["preference_signal"] = signal.model_dump()
+                except ValueError:
+                    pass
+            if req.role == "ask" and isinstance(raw, dict) and "resume_evidence" in raw:
+                value = raw.pop("resume_evidence")
+                if isinstance(value, str) and req.facts.return_point:
+                    quote = value.strip()
+                    if 2 <= len(quote) <= 120 and quote in (req.facts.question or ""):
+                        raw["resume_evidence"] = quote
+                        raw.pop("lookup_prerequisite", None)
             if req.role == "ask" and isinstance(raw, dict) and "node_correction" in raw:
                 try:
                     correction = NodeCorrection.model_validate(raw.pop("node_correction"))
@@ -340,6 +381,7 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
                     request_id=req.request_id,
                     status="ok",
                     payload=payload,
+                    model_calls=model_calls,
                     usage=Usage(
                         tokens_in=tokens_in,
                         tokens_out=tokens_out,
@@ -364,6 +406,7 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
     return AgentResponse(
         request_id=req.request_id,
         status="rejected",
+        model_calls=model_calls,
         error=ErrorBody(
             code="OUTPUT_INVALID",
             message="模型输出始终不符合契约：" + "；".join(last_errors),

@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -13,7 +14,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
-import com.notesagent.support.PostgresTestContainer;
+import com.notesagent.support.PythonWorkflowTestContainer;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -32,7 +33,7 @@ class ConversationTest {
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        PostgresTestContainer.registerProperties(registry);
+        PythonWorkflowTestContainer.registerProperties(registry);
     }
 
     private static final String PASSWORD = "correct-horse-1";
@@ -50,6 +51,127 @@ class ConversationTest {
 
     @Autowired
     private ConversationRepository conversations;
+
+    @Autowired
+    private com.notesagent.study.LearningPreferences.Store preferences;
+    @Autowired
+    private com.notesagent.study.LearningPreferenceEvidence learningEvidence;
+    @Autowired
+    private com.notesagent.study.SessionRepository studySessions;
+    @Autowired
+    private com.notesagent.study.StudyWorkflowClient workflow;
+    @Autowired
+    private com.notesagent.terms.TermRepository terms;
+    @Autowired
+    private com.notesagent.study.StudyDataAccess studyData;
+    @Autowired
+    private com.notesagent.ask.AskService studyAnswers;
+
+    @Test
+    void sendsFormalTurnsThroughTheSameGatewayAndKeepsTheSessionPosition() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID conversation = UUID.fromString(createConversation(login(owner)));
+        UUID term = UUID.randomUUID();
+        terms.insertTerm(term, owner);
+        terms.insertName(UUID.randomUUID(), owner, term, "线程", "线程", "canonical");
+        UUID session;
+        com.notesagent.tenant.TenantContext.set(owner);
+        try {
+            session = UUID.fromString(workflow.start(term).get("sessionId").toString());
+        } finally {
+            com.notesagent.tenant.TenantContext.clear();
+        }
+        conversations.setStudyState(owner, conversation, session, null);
+        conversations.appendMessage(owner, conversation, UUID.randomUUID(), "you", "线程和进程有什么关系", null);
+
+        var received = new java.util.concurrent.atomic.AtomicReference<JsonNode>();
+        var hasPrerequisiteGrant = new java.util.concurrent.atomic.AtomicBoolean();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/teaching/dialogue", exchange -> {
+            try (exchange) {
+                received.set(objectMapper.readTree(exchange.getRequestBody()));
+                hasPrerequisiteGrant.set(exchange.getRequestHeaders().getFirst("X-Prerequisite-Capability") != null);
+                byte[] response = """
+                        {"action":"reply","answer":"线程属于进程。",
+                         "discussion":{"originalQuestion":"线程和进程有什么关系"},"usage":[]}
+                        """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        com.notesagent.tenant.TenantContext.set(owner);
+        try {
+            var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
+                    studySessions, studyAnswers, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+            var reply = gateway.respond(conversation, session, "线程和进程有什么关系");
+            assertThat(reply).containsEntry("answer", "线程属于进程。");
+            assertThat(received.get().at("/studyNode/name").asText()).isEqualTo("线程");
+            assertThat(received.get().at("/studyNode/phase").asText()).isEqualTo("unknown");
+            assertThat(received.get().has("materials")).isFalse();
+            assertThat(hasPrerequisiteGrant.get()).isTrue();
+            assertThat(studySessions.find(owner, session).orElseThrow().currentTermId()).isEqualTo(term);
+            assertThat(conversations.messages(owner, conversation, 10).getLast().content()).isEqualTo("线程属于进程。");
+        } finally {
+            com.notesagent.tenant.TenantContext.clear();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void preferenceSuggestionsRequireIndependentCurrentEvidenceAndDoNotChangeSavedPreferences() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        UUID first = UUID.fromString(createConversation(token));
+        UUID second = UUID.fromString(createConversation(token));
+        String quote = "先看整体让我理清了关系";
+        var positive = new com.notesagent.study.LearningPreferenceEvidence.Signal("overview_first", true, quote);
+        for (UUID conv : java.util.List.of(first, first, second)) {
+            UUID message = UUID.randomUUID();
+            conversations.appendMessage(owner, conv, message, "you", quote, null);
+            learningEvidence.record(owner, conv, message, quote, positive);
+            if (conv.equals(first)) assertThat(learningEvidence.suggestions(owner)).isEmpty();
+        }
+        String path = "/api/learning-preferences/suggestions";
+        mvc.perform(get(path).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].conversations").value(2))
+                .andExpect(jsonPath("$[0].field").value("structure"))
+                .andExpect(jsonPath("$[0].evidence[0]").value(quote));
+        assertThat(preferences.read(owner).structure()).isEmpty();
+        mvc.perform(get(path).header("Authorization", "Bearer " + login()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        UUID update = UUID.randomUUID();
+        String latest = "先看整体反而看不懂";
+        conversations.appendMessage(owner, first, update, "you", latest, null);
+        learningEvidence.record(owner, first, update, latest,
+                new com.notesagent.study.LearningPreferenceEvidence.Signal("overview_first", false, latest));
+        assertThat(learningEvidence.suggestions(owner)).isEmpty();
+    }
+
+    @Test
+    void explicitlySavedPreferencesAreAccountScopedAndCanBeCleared() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        String path = "/api/learning-preferences";
+        mvc.perform(get(path).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.structure").value(""));
+        mvc.perform(put(path).header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                        .content("{\"structure\":\"先看知识地图\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.structure").value("先看知识地图"));
+        createConversation(token);
+        createConversation(token);
+        var facts = new java.util.HashMap<String, Object>();
+        preferences.addTo(owner, facts);
+        assertThat(facts).containsKey("learning_preferences");
+        mvc.perform(get(path).header("Authorization", "Bearer " + login()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.structure").value(""));
+        mvc.perform(put(path).header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.structure").value(""));
+        facts.clear();
+        preferences.addTo(owner, facts);
+        assertThat(facts).isEmpty();
+    }
 
     private String login() throws Exception {
         return login(UUID.randomUUID());

@@ -1,7 +1,10 @@
 package com.notesagent.ask;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.notesagent.retrieval.Material;
 import com.notesagent.study.FormalNodeMemory;
+import com.notesagent.study.LearningPreferenceEvidence;
+import com.notesagent.study.PrerequisiteReturnPoints;
 import java.util.List;
 import java.util.UUID;
 
@@ -12,7 +15,23 @@ import java.util.UUID;
  */
 public interface AnswerPort {
 
-    record Answer(String answer, List<String> newTerms, String lookupPrerequisite, FormalNodeMemory.Correction correction) {
+    record Answer(String answer, List<String> newTerms, String lookupPrerequisite, FormalNodeMemory.Correction correction,
+                  String resumeEvidence, LearningPreferenceEvidence.Signal preferenceSignal, ToolRun toolRun, JsonNode usage) {
+        public Answer(String answer, List<String> newTerms, String lookupPrerequisite, FormalNodeMemory.Correction correction,
+                      String resumeEvidence, LearningPreferenceEvidence.Signal preferenceSignal, ToolRun toolRun) {
+            this(answer, newTerms, lookupPrerequisite, correction, resumeEvidence, preferenceSignal, toolRun, null);
+        }
+        public Answer(String answer, List<String> newTerms, String lookupPrerequisite, FormalNodeMemory.Correction correction,
+                      String resumeEvidence, LearningPreferenceEvidence.Signal preferenceSignal) {
+            this(answer, newTerms, lookupPrerequisite, correction, resumeEvidence, preferenceSignal, null);
+        }
+        public Answer(String answer, List<String> newTerms, String lookupPrerequisite, FormalNodeMemory.Correction correction,
+                      String resumeEvidence) {
+            this(answer, newTerms, lookupPrerequisite, correction, resumeEvidence, null);
+        }
+        public Answer(String answer, List<String> newTerms, String lookupPrerequisite, FormalNodeMemory.Correction correction) {
+            this(answer, newTerms, lookupPrerequisite, correction, null);
+        }
         public Answer(String answer, List<String> newTerms) {
             this(answer, newTerms, null, null);
         }
@@ -22,6 +41,8 @@ public interface AnswerPort {
         }
     }
 
+    record ToolRun(JsonNode trace, String expandedPrerequisite, boolean graphMatch, List<Material> materials) {}
+
     record PrerequisiteEvidence(String query, String name, String definition, String status, List<String> relations) {
     }
 
@@ -30,10 +51,11 @@ public interface AnswerPort {
 
     record Context(String definition, String explanation, List<Turn> history, List<Material> materials,
                    com.notesagent.study.TeachingTask teachingTask, PrerequisiteEvidence prerequisite,
-                   FormalNodeMemory.Understanding nodeUnderstanding) {
+                   FormalNodeMemory.Understanding nodeUnderstanding, PrerequisiteReturnPoints.Point returnPoint,
+                   UUID termId) {
         public Context(String definition, String explanation, List<Turn> history, List<Material> materials,
                        com.notesagent.study.TeachingTask teachingTask, PrerequisiteEvidence prerequisite) {
-            this(definition, explanation, history, materials, teachingTask, prerequisite, null);
+            this(definition, explanation, history, materials, teachingTask, prerequisite, null, null, null);
         }
     }
 

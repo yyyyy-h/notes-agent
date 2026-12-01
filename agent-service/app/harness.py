@@ -45,6 +45,8 @@ class Harness:
                 **context, "format_feedback": "上次未通过输出契约。严格按系统要求返回所有必需字段及正确类型。",
             }
             user, breakdown = prepare_input(prompt, request)
+            if request.get("learning_preferences"):
+                breakdown["learning_preferences_applied"] = True
             if memory_trace:
                 breakdown["memory"] = memory_trace
             start = monotonic()

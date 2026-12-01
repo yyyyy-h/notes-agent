@@ -1,7 +1,10 @@
 package com.notesagent.support;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.utility.MountableFile;
 
 /**
  * 全测试共享的 PostgreSQL 容器（单例）。
@@ -15,11 +18,15 @@ import org.testcontainers.utility.DockerImageName;
  */
 public final class PostgresTestContainer {
 
+    static final org.testcontainers.containers.Network NETWORK = org.testcontainers.containers.Network.newNetwork();
+    static final String WORKFLOW_PASSWORD = "workflow-test-runtime";
     public static final PostgreSQLContainer<?> INSTANCE =
             new PostgreSQLContainer<>(DockerImageName.parse("pgvector/pgvector:pg17"))
                     .withDatabaseName("notes")
                     .withUsername("notes")
                     .withPassword("notes-dev-only")
+                    .withNetwork(NETWORK)
+                    .withNetworkAliases("workflow-db")
                     // 每个 Spring 测试上下文都会建自己的连接池；上下文多了会耗尽默认的
                     // 100 个连接槽（表现为 "remaining connection slots are reserved"）。
                     .withCommand("postgres", "-c", "max_connections=300")
@@ -27,6 +34,24 @@ public final class PostgresTestContainer {
 
     static {
         INSTANCE.start();
+        INSTANCE.copyFileToContainer(MountableFile.forHostPath(repositoryRoot().resolve(
+                "agent-service/db/provision.sql")), "/tmp/workflow-provision.sql");
+        try {
+            var result = INSTANCE.execInContainer("env", "TEACHING_DB_PASSWORD=" + WORKFLOW_PASSWORD,
+                    "psql", "-U", INSTANCE.getUsername(), "-d", INSTANCE.getDatabaseName(),
+                    "-f", "/tmp/workflow-provision.sql");
+            if (result.getExitCode() != 0) throw new IllegalStateException("Workflow test provisioning failed");
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Workflow test provisioning failed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Workflow test provisioning interrupted", e);
+        }
+    }
+
+    static Path repositoryRoot() {
+        Path working = Path.of("").toAbsolutePath();
+        return Files.isDirectory(working.resolve("agent-service")) ? working : working.resolve("..").normalize();
     }
 
     private PostgresTestContainer() {

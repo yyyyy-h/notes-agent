@@ -1,10 +1,7 @@
 package com.notesagent.api;
 
 import com.notesagent.study.ExplanationService;
-import com.notesagent.study.SessionRepository;
-import com.notesagent.study.SessionService;
-import com.notesagent.study.TermStateMachine;
-import com.notesagent.tenant.TenantContext;
+import com.notesagent.study.StudyWorkflowClient;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -20,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 学习动作接口（术语级）。
  *
- * <p>状态机在 {@link TermStateMachine}；会话相关动作需要会话上下文（relearn 的开关判定）。
+ * <p>学习进度与判定由 Python Workflow 执行。
  */
 @RestController
 @RequestMapping("/api/terms")
@@ -51,20 +48,15 @@ public class StudyController {
     public record RelearnRequest(UUID sessionId) {
     }
 
-    private final TermStateMachine machine;
-    private final SessionService sessions;
-    private final SessionRepository sessionRepository;
+    private final StudyWorkflowClient workflow;
     private final ExplanationService explanations;
     private final com.notesagent.study.teach.TeachService teachService;
     private final com.notesagent.ask.AskService askService;
 
-    public StudyController(TermStateMachine machine, SessionService sessions,
-                           SessionRepository sessionRepository, ExplanationService explanations,
+    public StudyController(StudyWorkflowClient workflow, ExplanationService explanations,
                            com.notesagent.study.teach.TeachService teachService,
                            com.notesagent.ask.AskService askService) {
-        this.machine = machine;
-        this.sessions = sessions;
-        this.sessionRepository = sessionRepository;
+        this.workflow = workflow;
         this.explanations = explanations;
         this.teachService = teachService;
         this.askService = askService;
@@ -84,7 +76,7 @@ public class StudyController {
     /** 自认掌握：判定未通过时，用户宣布自己会了（证据标记为 self）。 */
     @PostMapping("/{id}/self-confirm")
     public Map<String, Object> selfConfirm(@PathVariable UUID id) {
-        return machine.selfConfirm(id);
+        return workflow.change(id, "self-confirm", null, null);
     }
 
     /**
@@ -128,35 +120,29 @@ public class StudyController {
     @PostMapping("/{id}/restatement")
     public Map<String, Object> restatement(@PathVariable UUID id,
                                            @Valid @RequestBody RestatementRequest request) {
-        return machine.submitRestatement(id, request.text(), request.idempotencyKey(),
-                request.sessionId());
+        return workflow.restate(id, request.sessionId(), request.text(), request.idempotencyKey());
     }
 
     @PostMapping("/{id}/confirm")
     public Map<String, Object> confirm(@PathVariable UUID id,
                                        @Valid @RequestBody ConfirmRequest request) {
-        return machine.confirm(id, request.recitationId());
+        return workflow.confirm(id, request.recitationId());
     }
 
     @PostMapping("/{id}/retry")
     public Map<String, Object> retry(@PathVariable UUID id) {
-        return machine.retryBlocked(id);
+        return workflow.change(id, "retry", null, null);
     }
 
     @PostMapping("/{id}/abandon")
     public Map<String, Object> abandon(@PathVariable UUID id,
                                        @Valid @RequestBody AbandonRequest request) {
-        return machine.abandon(id, request.reason());
+        return workflow.change(id, "abandon", null, request.reason());
     }
 
     @PostMapping("/{id}/relearn")
     public Map<String, Object> relearn(@PathVariable UUID id,
                                        @RequestBody(required = false) RelearnRequest request) {
-        UUID ownerId = TenantContext.require();
-        SessionRepository.SessionRow session = null;
-        if (request != null && request.sessionId() != null) {
-            session = sessionRepository.find(ownerId, request.sessionId()).orElse(null);
-        }
-        return machine.relearn(id, session);
+        return workflow.change(id, "relearn", request == null ? null : request.sessionId(), null);
     }
 }

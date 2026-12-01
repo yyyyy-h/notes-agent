@@ -254,7 +254,38 @@ def test_ask_ok() -> None:
     assert resp.payload is not None
     assert "实体" in resp.payload.answer
     assert resp.trace is not None
-    assert resp.trace.prompt_version == "ask-system-v9"
+    assert resp.trace.prompt_version == "ask-system-v11"
+
+
+def test_preference_feedback_is_kept_only_with_current_user_evidence():
+    req = _ask_request().model_dump(mode="json", exclude_none=True)
+    req["facts"]["question"] = "先看整体让我理清了关系。"
+    response = {"answer": "接着看这两个概念。", "new_terms": [], "preference_signal": {
+        "method": "overview_first", "supports": True, "evidence": "先看整体让我理清了关系",
+    }}
+    request = AgentRequest.model_validate(req)
+    result = service.run(request, FakeProvider([json.dumps(response)]))
+    assert result.payload.preference_signal.method == "overview_first"
+    response["preference_signal"]["evidence"] = "上一轮说过的话"
+    result = service.run(request, FakeProvider([json.dumps(response)]))
+    assert result.status == "ok"
+    assert result.payload.preference_signal is None
+
+
+def test_resume_requires_a_saved_point_and_a_quote_from_this_question():
+    req = _ask_request().model_dump(mode="json", exclude_none=True)
+    req["facts"]["question"] = "继续原问题"
+    response = {"answer": "回到第二步的比较。", "new_terms": [], "resume_evidence": "继续原问题"}
+    assert service.run(AgentRequest.model_validate(req), FakeProvider([json.dumps(response)])).payload.resume_evidence is None
+    req["facts"]["return_point"] = {
+        "id": str(uuid.uuid4()), "question": "第二步为什么重读？", "stepNumber": 2, "prerequisite": "原子性",
+    }
+    request = AgentRequest.model_validate(req)
+    assert "第二步为什么重读？" in service.build_user_prompt(request)[1]
+    assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
+    assert service.run(request, FakeProvider([json.dumps(response)])).payload.resume_evidence == "继续原问题"
+    response["resume_evidence"] = "回到之前"
+    assert service.run(request, FakeProvider([json.dumps(response)])).payload.resume_evidence is None
 
 
 def test_ask_prompt_puts_question_in_untrusted_zone() -> None:

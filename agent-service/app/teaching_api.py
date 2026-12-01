@@ -19,6 +19,7 @@ from .dialogue_memory import MemoryStoreError, prepare_node_memory
 from .harness import Harness
 from .provider import DeepSeekProvider, LlmUnavailable
 from .study_workflow import StudyWorkflow, WorkflowError
+from .tool_harness import StudyToolHarness
 
 router = APIRouter(prefix="/internal/teaching")
 log = logging.getLogger(__name__)
@@ -53,12 +54,16 @@ def require_store() -> PostgresTeachingStore:
 
 @router.post("/dialogue", response_model=DialogueResult)
 def dialogue(req: DialogueRequest, owner: Annotated[UUID, Depends(gateway_owner)],
-             store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> DialogueResult:
-    return run_dialogue(req, owner, store)
+             store: Annotated[PostgresTeachingStore, Depends(require_store)],
+             x_study_data_capability: Annotated[str | None, Header()] = None,
+             x_prerequisite_capability: Annotated[str | None, Header()] = None) -> DialogueResult:
+    return run_dialogue(req, owner, store, capability=x_study_data_capability,
+                        prerequisite_capability=x_prerequisite_capability)
 
 
 def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore,
-                 on_stage: Callable[[str], None] | None = None) -> DialogueResult:
+                 on_stage: Callable[[str], None] | None = None, capability: str | None = None,
+                 prerequisite_capability: str | None = None) -> DialogueResult:
     harness = None
     try:
         provider = DeepSeekProvider.from_env()
@@ -66,7 +71,8 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
         state = None
         state_trace = {}
         state_read_failed = False
-        if req.conversationId and req.nodeScopeId and req.previous and not req.previous.resolved:
+        formal = req.studyNode is not None and req.studyNode.phase != "discussion"
+        if not formal and req.conversationId and req.nodeScopeId and req.previous and not req.previous.resolved:
             try:
                 state = store.read_node_understanding(owner, req.conversationId, req.nodeScopeId)
                 if state:
@@ -74,9 +80,19 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
             except (MemoryStoreError, ValueError):
                 state_read_failed = True
                 state_trace["status"] = "degraded"
-        result = respond(req, provider, harness, lambda: prepare_node_memory(store, owner, req, harness), state)
+        base_url = os.getenv("STUDY_DATA_BASE_URL")
+        note_search = None
+        prerequisite_search = None
+        if capability and base_url:
+            tools = StudyToolHarness("dialogue_node", capability, base_url)
+            note_search = lambda text: tools.lookup("search_notes", text)
+        if formal and prerequisite_capability and base_url:
+            prerequisites = StudyToolHarness("dialogue_node", prerequisite_capability, base_url)
+            prerequisite_search = lambda text: prerequisites.lookup("lookup_prerequisite", text)
+        result = respond(req, provider, harness, lambda: prepare_node_memory(store, owner, req, harness),
+                         state, note_search, prerequisite_search)
         scope = req.requestId if result.resetNode else req.nodeScopeId
-        if result.correction and req.conversationId and scope and req.sourceMessageId and (
+        if not formal and result.correction and req.conversationId and scope and req.sourceMessageId and (
             result.resetNode or not state_read_failed
         ):
             version = state.version + 1 if state and not result.resetNode else 1
@@ -119,12 +135,15 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
 
 @router.post("/dialogue/stream")
 def dialogue_stream(req: DialogueRequest, owner: Annotated[UUID, Depends(gateway_owner)],
-                    store: Annotated[PostgresTeachingStore, Depends(require_store)]) -> StreamingResponse:
+                    store: Annotated[PostgresTeachingStore, Depends(require_store)],
+                    x_study_data_capability: Annotated[str | None, Header()] = None,
+                    x_prerequisite_capability: Annotated[str | None, Header()] = None) -> StreamingResponse:
     events: SimpleQueue[dict | None] = SimpleQueue()
 
     def produce() -> None:
         try:
-            result = run_dialogue(req, owner, store, lambda role: events.put({"stage": role}))
+            result = run_dialogue(req, owner, store, lambda role: events.put({"stage": role}),
+                                  capability=x_study_data_capability, prerequisite_capability=x_prerequisite_capability)
             events.put({"result": result.model_dump(mode="json")})
         except Exception:
             log.warning("对话执行失败，请求 %s", req.requestId)

@@ -1,6 +1,8 @@
 package com.notesagent.notes;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 笔记生成端口（Python `/v1/note`）。
@@ -16,11 +18,26 @@ public interface NotePort {
     record Relation(String from, String to, String type, String why) {
     }
 
+    record ToolRun(UUID callId, int version, long elapsedMs) {
+    }
+
     record Draft(String title, String body, List<Concept> concepts, List<Relation> relations,
-                 String promptVersion, String model) {
+                 String promptVersion, String model, ToolRun toolRun, JsonNode usage) {
+        public Draft(String title, String body, List<Concept> concepts, List<Relation> relations,
+                     String promptVersion, String model, ToolRun toolRun) {
+            this(title, body, concepts, relations, promptVersion, model, toolRun, null);
+        }
+        public Draft(String title, String body, List<Concept> concepts, List<Relation> relations,
+                     String promptVersion, String model) {
+            this(title, body, concepts, relations, promptVersion, model, null);
+        }
     }
 
     boolean enabled();
 
     Draft generate(String termName, String explanation, List<String> anchors);
+
+    default Draft generate(UUID operationId, String termName, String explanation, List<String> anchors) {
+        return generate(termName, explanation, anchors);
+    }
 }

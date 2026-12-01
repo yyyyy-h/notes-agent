@@ -14,6 +14,7 @@ import com.notesagent.auth.UserRepository;
 import com.notesagent.support.PostgresTestContainer;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,13 +40,14 @@ import org.springframework.test.web.servlet.MvcResult;
 class NoteAdoptTest {
 
     static class StubNote implements NotePort {
+        final AtomicInteger calls = new AtomicInteger();
         Draft next = new Draft(
                 "幂等",
                 "**结论：** 同一请求重复执行，状态不变。\n\n### 要点\n- 用于兜住重试",
                 List.of(new Concept("幂等", "重复执行结果不变"),
                         new Concept("幂等键", "用于识别同一请求的标识")),
                 List.of(new Relation("幂等键", "幂等", "used_for", "用幂等键去重")),
-                "note-system-v1", "stub-model");
+                "note-system-v1", "stub-model", new ToolRun(UUID.randomUUID(), 1, 18));
 
         @Override
         public boolean enabled() {
@@ -54,6 +56,7 @@ class NoteAdoptTest {
 
         @Override
         public Draft generate(String termName, String explanation, List<String> anchors) {
+            calls.incrementAndGet();
             return next;
         }
     }
@@ -86,6 +89,8 @@ class NoteAdoptTest {
     private StubNote stub;
     @Autowired
     private com.notesagent.tenant.TenantAwareJdbc tenantJdbc;
+    @Autowired
+    private NoteDraftOperations operations;
 
     private java.util.UUID ownerId;
 
@@ -119,6 +124,59 @@ class NoteAdoptTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk()).andReturn();
         return objectMapper.readTree(r.getResponse().getContentAsString()).get("noteId").asText();
+    }
+
+    @Test
+    void recoversCommittedDraftWithoutGeneratingAgain() throws Exception {
+        String token = login();
+        String term = explainedTerm(token, "幂等");
+        UUID operation = UUID.randomUUID();
+        var request = post("/api/terms/" + term + "/note-draft")
+                .header("Authorization", "Bearer " + token).header("Idempotency-Key", operation);
+        int callsBefore = stub.calls.get();
+        String first = mvc.perform(request).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        mvc.perform(request).andExpect(status().isOk())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsString()).isEqualTo(first));
+        assertThat(stub.calls.get()).isEqualTo(callsBefore + 1);
+        UUID noteId = UUID.fromString(objectMapper.readTree(first).path("noteId").asText());
+        String provenance = tenantJdbc.readInTenant(ownerId, jdbc -> jdbc.queryForObject(
+                "select provenance::text from app.notes where owner_id = ? and id = ?",
+                String.class, ownerId, noteId));
+        JsonNode metadata = objectMapper.readTree(provenance);
+        assertThat(metadata.path("operation_id").asText()).isEqualTo(operation.toString());
+        assertThat(metadata.at("/tool/call_id").asText()).isEqualTo(stub.next.toolRun().callId().toString());
+        mvc.perform(post("/api/terms/" + UUID.randomUUID() + "/note-draft")
+                        .header("Authorization", "Bearer " + token).header("Idempotency-Key", operation))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("NOTE_OPERATION_CONFLICT"));
+    }
+
+    @Test
+    void replacesExpiredLeaseAndRollsBackReceiptWhenDraftInsertFails() throws Exception {
+        String token = login();
+        String term = explainedTerm(token, "幂等");
+        UUID operation = UUID.randomUUID();
+        UUID firstLease = operations.claim(ownerId, operation, UUID.fromString(term)).leaseId();
+        var request = post("/api/terms/" + term + "/note-draft")
+                .header("Authorization", "Bearer " + token).header("Idempotency-Key", operation);
+        mvc.perform(request).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("NOTE_OPERATION_RUNNING"));
+        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update("""
+                update app.note_draft_operations set lease_until = now() - interval '1 second'
+                where owner_id = ? and operation_id = ?
+                """, ownerId, operation));
+        UUID newLease = operations.claim(ownerId, operation, UUID.fromString(term)).leaseId();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> operations.complete(ownerId, operation, firstLease, UUID.randomUUID(), () -> {}))
+                .isInstanceOf(com.notesagent.api.ApiException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> operations.complete(ownerId, operation, newLease, UUID.randomUUID(),
+                        () -> { throw new IllegalStateException("insert failed"); }))
+                .isInstanceOf(IllegalStateException.class);
+        operations.release(ownerId, operation, newLease);
+        mvc.perform(request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("draft"));
     }
 
     @Test

@@ -88,9 +88,28 @@ class NoteSearchTest {
     private ObjectMapper objectMapper;
     @Autowired
     private MaterialService materials;
+    @Autowired
+    private com.notesagent.study.StudyDataAccess studyData;
 
     private String token;
     private UUID ownerId;
+
+    @Test
+    void dialogueGrantSearchesOnlyTheCurrentAccountAndCanBeUsedOnce() throws Exception {
+        login();
+        createNote("本账户线程笔记", "线程属于进程。");
+        UUID reader = ownerId;
+        login();
+        createNote("其他账户线程笔记", "线程属于进程。");
+        try (var grant = studyData.allowNotes(reader)) {
+            var lookup = post("/internal/study-data/notes").header("X-Study-Data-Capability", grant.token())
+                    .contentType(APPLICATION_JSON).content("{\"text\":\"线程\"}");
+            mvc.perform(lookup).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.materials.length()").value(1))
+                    .andExpect(jsonPath("$.materials[0].source").value("本账户线程笔记"));
+            mvc.perform(lookup).andExpect(status().isUnauthorized());
+        }
+    }
 
     private String login() throws Exception {
         String username = "ns_" + UUID.randomUUID().toString().substring(0, 8);

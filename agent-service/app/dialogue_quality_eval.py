@@ -123,7 +123,8 @@ def evaluate(case: Case, model: LlmProvider, judge: LlmProvider, repeat: int) ->
         if focus is None:
             continue
         try:
-            artifacts[stage] = _node(Harness(model), request, _reference_frame(case, focus), focus, False, None)
+            reply, _, _ = _node(Harness(model), request, _reference_frame(case, focus), focus, False, None)
+            artifacts[stage] = reply
         except (ValueError, LlmUnavailable):
             unavailable[stage] = "未得到有效答复"
 

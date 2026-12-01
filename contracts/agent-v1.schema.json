@@ -203,6 +203,15 @@
           "additionalProperties": false
         },
         "learning_intent": { "$ref": "#/$defs/learning_intent" },
+        "learning_preferences": {
+          "type": "object",
+          "properties": {
+            "structure": { "type": "string", "maxLength": 300 },
+            "examples": { "type": "string", "maxLength": 300 },
+            "pace": { "type": "string", "maxLength": 300 }
+          },
+          "additionalProperties": false
+        },
         "node_understanding": {
           "type": "object",
           "required": ["version", "source_message_id", "correction"],
@@ -210,6 +219,39 @@
             "version": { "type": "integer", "minimum": 1 },
             "source_message_id": { "type": "string", "format": "uuid" },
             "correction": { "$ref": "#/$defs/node_correction" }
+          },
+          "additionalProperties": false
+        },
+        "return_point": {
+          "type": "object",
+          "required": ["id", "question", "prerequisite"],
+          "properties": {
+            "id": { "type": "string", "format": "uuid" },
+            "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
+            "stepNumber": { "type": ["integer", "null"], "minimum": 1, "maximum": 6 },
+            "prerequisite": { "type": "string", "minLength": 1, "maxLength": 100 }
+          },
+          "additionalProperties": false
+        },
+        "planning_evidence": {
+          "type": "object",
+          "required": ["goal", "terms", "dependencies"],
+          "properties": {
+            "goal": { "type": "string", "maxLength": 200 },
+            "terms": { "type": "array", "maxItems": 17, "items": { "$ref": "#/$defs/term_ref" } },
+            "dependencies": {
+              "type": "array", "maxItems": 16,
+              "items": {
+                "type": "object",
+                "required": ["from", "to", "type"],
+                "properties": {
+                  "from": { "type": "string", "maxLength": 200 },
+                  "to": { "type": "string", "maxLength": 200 },
+                  "type": { "const": "prerequisite" }
+                },
+                "additionalProperties": false
+              }
+            }
           },
           "additionalProperties": false
         },
@@ -492,9 +534,28 @@
         "usage": {
           "$ref": "#/$defs/usage"
         },
+        "model_calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role", "tokens_in", "tokens_out"],
+            "properties": {
+              "role": { "enum": ["study_plan", "node", "note"] },
+              "tokens_in": { "type": "integer", "minimum": 0 },
+              "tokens_out": { "type": "integer", "minimum": 0 },
+              "cached_tokens": { "type": ["integer", "null"], "minimum": 0 }
+            },
+            "additionalProperties": false
+          }
+        },
         "trace": {
           "$ref": "#/$defs/trace"
-        }
+        },
+        "tool_trace": { "type": ["object", "null"] },
+        "expanded_prerequisite": { "type": ["string", "null"], "maxLength": 100 },
+        "graph_match": { "type": "boolean" },
+        "tool_materials": { "type": "array", "maxItems": 2, "items": { "type": "object" } },
+        "baseline_plan": { "anyOf": [{ "$ref": "#/$defs/plan_proposal" }, { "type": "null" }] }
       },
       "additionalProperties": false
     },
@@ -617,6 +678,17 @@
       "properties": {
         "lookup_prerequisite": { "type": "string", "minLength": 1, "maxLength": 100 },
         "node_correction": { "$ref": "#/$defs/node_correction" },
+        "resume_evidence": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "preference_signal": {
+          "type": "object",
+          "required": ["method", "supports", "evidence"],
+          "properties": {
+            "method": { "enum": ["overview_first", "example_first", "shared_example", "step_by_step", "prerequisites_on_demand"] },
+            "supports": { "type": "boolean" },
+            "evidence": { "type": "string", "minLength": 2, "maxLength": 200 }
+          },
+          "additionalProperties": false
+        },
         "learning_diagnosis": {
           "type": "object",
           "required": ["kind", "evidence", "stuck_at"],

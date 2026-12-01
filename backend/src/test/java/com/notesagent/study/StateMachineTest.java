@@ -1,6 +1,7 @@
 package com.notesagent.study;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -11,7 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
-import com.notesagent.study.judge.JudgementPort;
+import com.notesagent.support.PythonWorkflowTestContainer;
 import com.notesagent.support.PostgresTestContainer;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
@@ -19,38 +20,21 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 /**
- * 状态机与强制停滞测试（切片 3a）。
- *
- * <p>判定端口用**测试专用**的"永远通过"实现，以便走完整个推进链路。
- * 生产默认是 fail-closed 的 {@code BlockedJudge}，由 {@link FailClosedTest} 单独验证。
+ * 对外教学 API 经真实 Python Workflow 执行，模型使用确定性的测试替身。
  */
-@SpringBootTest
+@SpringBootTest(properties = "llm.enabled=true")
 @AutoConfigureMockMvc
-@Import(StateMachineTest.PassJudgeConfig.class)
 class StateMachineTest {
-
-    @TestConfiguration
-    static class PassJudgeConfig {
-        @Bean
-        @Primary
-        JudgementPort alwaysPassJudge() {
-            return (ownerId, termId, restatement) -> JudgementPort.Outcome.pass();
-        }
-    }
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        PostgresTestContainer.registerProperties(registry);
+        PythonWorkflowTestContainer.registerProperties(registry);
     }
 
     private static final String PASSWORD = "correct-horse-1";
@@ -63,12 +47,18 @@ class StateMachineTest {
     private PasswordHasher hasher;
     @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     // ---------- helpers ----------
 
     private String login() throws Exception {
+        return login(UUID.randomUUID());
+    }
+
+    private String login(UUID owner) throws Exception {
         String username = "sm_" + UUID.randomUUID().toString().substring(0, 8);
-        users.insert(UUID.randomUUID(), username, hasher.hash(PASSWORD));
+        users.insert(owner, username, hasher.hash(PASSWORD));
         MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, PASSWORD)))
                 .andExpect(status().isOk()).andReturn();
@@ -199,6 +189,105 @@ class StateMachineTest {
 
         assertThat(second.get("recitationId").asText()).isEqualTo(first.get("recitationId").asText());
         assertThat(first.get("recitationId").asText()).isNotBlank();
+    }
+
+    @Test
+    void restoresHistoricalEvidenceAndRejectsAnOlderPassingRecitation() throws Exception {
+        String token = login();
+        String term = term(token, "历史复述节点");
+        enqueue(token, term);
+        explain(token, term);
+        String session = startSession(token, term);
+        UUID owner = UUID.fromString(objectMapper.readTree(mvc.perform(get("/api/me")
+                        .header("Authorization", "Bearer " + token)).andReturn().getResponse().getContentAsString())
+                .get("id").asText());
+        UUID old = UUID.randomUUID();
+        UUID latest = UUID.randomUUID();
+        // Synthetic persisted rows in the format moved by V17, with no new model judgement.
+        var db = PostgresTestContainer.INSTANCE;
+        var seeded = db.execInContainer("psql", "-v", "ON_ERROR_STOP=1", "-U", db.getUsername(),
+                "-d", db.getDatabaseName(), "-c", """
+                        update app.terms set status = 'judging' where owner_id = '%1$s' and id = '%2$s';
+                        insert into teaching_workflow.recitations
+                            (id, owner_id, session_id, term_id, text, idempotency_key)
+                        values ('%4$s', '%1$s', '%3$s', '%2$s', 'older', 'legacy-old'),
+                               ('%5$s', '%1$s', '%3$s', '%2$s', 'latest', 'legacy-current');
+                        insert into teaching_workflow.judgements
+                            (id, owner_id, recitation_id, stage, verdict, missing_elements, created_at)
+                        values (gen_random_uuid(), '%1$s', '%4$s', 'llm', 'pass', '[]', now() - interval '2 days'),
+                               (gen_random_uuid(), '%1$s', '%5$s', 'llm', 'pass', '["B1"]', now() - interval '1 day');
+                        """.formatted(owner, term, session, old, latest));
+        assertThat(seeded.getExitCode()).isZero();
+
+        mvc.perform(get("/api/sessions/" + session).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.pendingRecitationId").value(latest.toString()));
+        String endpoint = "/api/terms/" + term + "/restatement";
+        mvc.perform(post(endpoint).header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                        .content("""
+                                {"sessionId":"%s","text":"latest","idempotencyKey":"legacy-current"}
+                                """.formatted(session)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.recitationId").value(latest.toString()))
+                .andExpect(jsonPath("$.missingElements[0]").value("B1"));
+        mvc.perform(post(endpoint).header("Authorization", "Bearer " + token).contentType(APPLICATION_JSON)
+                        .content("""
+                                {"sessionId":"%s","text":"different","idempotencyKey":"legacy-current"}
+                                """.formatted(session)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        assertThat(confirm(token, term, old.toString()).path("code").asText()).isEqualTo("JUDGEMENT_NOT_PASSED");
+        assertThat(confirm(token, term, latest.toString()).path("status").asText()).isEqualTo("confirmed");
+    }
+
+    @Test
+    void concurrentAdvanceDoesNotSkipAnUnconfirmedNode() throws Exception {
+        String token = login();
+        String first = term(token, "并发推进前置");
+        String target = term(token, "并发推进目标");
+        planEdge(token, first, target);
+        String session = startSession(token, target);
+        enqueue(token, first);
+        explain(token, first);
+        mvc.perform(post("/api/terms/" + first + "/self-confirm").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Callable<Integer> next = () -> mvc.perform(post("/api/sessions/" + session + "/next")
+                    .header("Authorization", "Bearer " + token)).andReturn().getResponse().getStatus();
+            var responses = executor.invokeAll(java.util.List.of(next, next));
+            assertThat(java.util.List.of(responses.get(0).get(), responses.get(1).get()))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        mvc.perform(get("/api/sessions/" + session).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.currentTermId").value(target));
+    }
+
+    @Test
+    void javaBusinessRoleCanReadWorkflowRecordsButCannotWriteThem() {
+        assertThat(jdbc.queryForObject("""
+                select bool_and(has_table_privilege('teaching_workflow.' || name, 'SELECT')
+                    and not has_table_privilege('teaching_workflow.' || name, 'INSERT,UPDATE,DELETE,TRUNCATE'))
+                from (values ('study_sessions'), ('recitations'), ('judgements')) as tables(name)
+                """, Boolean.class)).isTrue();
+    }
+
+    @Test
+    void unavailableWorkflowReturnsRetryableErrorWithoutLocalWrite() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        UUID term = UUID.fromString(term(token, "工作流不可用节点"));
+        enqueue(token, term.toString());
+        explain(token, term.toString());
+        var unreachable = new StudyWorkflowClient("http://127.0.0.1:1", "workflow-test", false, 1, objectMapper);
+        com.notesagent.tenant.TenantContext.set(owner);
+        try {
+            assertThatThrownBy(() -> unreachable.change(term, "self-confirm", null, null))
+                    .isInstanceOfSatisfying(com.notesagent.api.ApiException.class, error -> {
+                        assertThat(error.status()).isEqualTo(503);
+                        assertThat(error.code()).isEqualTo("WORKFLOW_UNAVAILABLE");
+                    });
+        } finally {
+            com.notesagent.tenant.TenantContext.clear();
+        }
+        mvc.perform(get("/api/terms/" + term).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("explained"));
     }
 
     @Test

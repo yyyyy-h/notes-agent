@@ -57,29 +57,13 @@ public class ConversationRepository {
                 .stream().findFirst());
     }
 
-    public boolean updatePlan(UUID ownerId, UUID conversationId, UUID messageId,
-                              String state, UUID sessionId) {
-        return tenantJdbc.inTenant(ownerId, jdbc -> {
-            int updated = jdbc.update("""
-                    update app.conversation_messages
-                    set meta = jsonb_set(meta, '{state}', to_jsonb(cast(? as text)))
-                    where id = ? and conversation_id = ? and owner_id = ?
-                      and role = 'plan' and meta->>'state' = 'pending'
-                    """, state, messageId, conversationId, ownerId);
-            if (updated == 1 && sessionId != null) {
-                jdbc.update("""
-                        update app.conversation_messages
-                        set meta = meta || jsonb_build_object('acceptedSessionId', cast(? as text),
-                                                             'acceptedAt', statement_timestamp())
-                        where id = ? and owner_id = ?
-                        """, sessionId.toString(), messageId, ownerId);
-                jdbc.update("""
-                        update app.conversations set current_session_id = ?, last_recitation_id = null,
-                            updated_at = now() where id = ? and owner_id = ?
-                        """, sessionId, conversationId, ownerId);
-            }
-            return updated == 1;
-        });
+    public boolean cancelPlan(UUID ownerId, UUID conversationId, UUID messageId) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update("""
+                update app.conversation_messages
+                set meta = meta || jsonb_build_object('state', 'cancelled')
+                where id = ? and conversation_id = ? and owner_id = ?
+                  and role = 'plan' and meta->>'state' = 'pending'
+                """, messageId, conversationId, ownerId)) == 1;
     }
 
     public record AcceptedPlan(UUID versionId, UUID sessionId, String json) {
@@ -97,17 +81,6 @@ public class ConversationRepository {
                 limit 1
                 """, (rs, row) -> new AcceptedPlan(rs.getObject(1, UUID.class),
                         rs.getObject(2, UUID.class), rs.getString(3)), conversationId, ownerId).stream().findFirst());
-    }
-
-    public Optional<AcceptedPlan> acceptedPlanVersion(UUID ownerId, UUID conversationId, UUID sessionId,
-                                                       UUID versionId) {
-        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
-                select (meta->'plan')::text from app.conversation_messages
-                where id = ? and conversation_id = ? and owner_id = ?
-                  and role = 'plan' and meta->>'state' = 'done'
-                  and meta->>'acceptedSessionId' = ? and jsonb_typeof(meta->'plan') = 'object'
-                """, (rs, row) -> new AcceptedPlan(versionId, sessionId, rs.getString(1)),
-                versionId, conversationId, ownerId, sessionId.toString()).stream().findFirst());
     }
 
     public List<Conversation> list(UUID ownerId, int limit) {
@@ -153,9 +126,14 @@ public class ConversationRepository {
 
     public boolean appendDialogueMessage(UUID ownerId, UUID conversationId, UUID expectedCheckpoint,
                                          UUID id, String content, String metaJson) {
+        return appendDialogueMessage(ownerId, conversationId, expectedCheckpoint, id, content, () -> metaJson);
+    }
+
+    public boolean appendDialogueMessage(UUID ownerId, UUID conversationId, UUID expectedCheckpoint,
+                                         UUID id, String content, java.util.function.Supplier<String> metadata) {
         return tenantJdbc.inTenant(ownerId, jdbc -> {
             if (!matchesDialogueCheckpoint(jdbc, ownerId, conversationId, expectedCheckpoint)) return false;
-            insertMessage(jdbc, ownerId, conversationId, id, "agent", content, metaJson);
+            insertMessage(jdbc, ownerId, conversationId, id, "agent", content, metadata.get());
             return true;
         });
     }

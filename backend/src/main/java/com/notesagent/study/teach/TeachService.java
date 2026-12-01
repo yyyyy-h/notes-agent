@@ -189,6 +189,7 @@ public class TeachService {
         var forbidden = remote == null ? List.<String>of() : forbiddenTerms(ownerId, termId, name, task, refs);
         String lastError = null;
         String lastCode = "AGENT_TEACH_FAILED";
+        var usage = new java.util.ArrayList<com.fasterxml.jackson.databind.JsonNode>();
 
         for (int attempt = 0; attempt <= MAX_KERNEL_RETRIES; attempt++) {
             if (attempt > 0) {
@@ -208,6 +209,7 @@ public class TeachService {
                     }
                     proposal = proposer.parseProposal(raw);
                 }
+                if (proposal.usage() != null && proposal.usage().isArray()) proposal.usage().forEach(usage::add);
                 Map<String, Object> result = commit(ownerId, termId, proposal);
                 scene.ifPresent(key -> scenes.save(key, new TeachingSceneBridge.Scene(proposal.explanation(), task)));
                 Map<String, Object> done = new LinkedHashMap<>(result);
@@ -215,6 +217,7 @@ public class TeachService {
                 done.put("agentAttempts", attempt + 1);
                 done.put("materials", materials.titles(refs));
                 done.put("materialReferences", materials.references(refs));
+                if (!usage.isEmpty()) done.put("usage", usage);
                 sink.send("done", done);
 
                 // 审计放在 done 之后：不拖慢用户看到讲解，失败也不影响

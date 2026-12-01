@@ -76,16 +76,23 @@ public class MaterialService {
     /** 为一次讲解/答疑取材料。失败返回空列表。 */
     public List<Material> forQuery(String query, int limit) {
         try {
-            List<NoteEmbeddingRepository.Hit> hits = search.search(query, limit);
-            return hits.stream()
-                    .filter(h -> h.similarity() >= MIN_SIMILARITY)
-                    .filter(h -> hasText(h.snippet()))
-                    .map(h -> new Material(h.title(), truncate(h.snippet()), h.similarity(), h.noteId()))
-                    .toList();
+            return toMaterials(search.search(query, limit));
         } catch (Exception e) {
             log.warn("取参考材料失败（降级为空）: {}", e.getMessage());
             return List.of();
         }
+    }
+
+    public List<Material> indexedNotesForQuery(String query, int limit) {
+        return toMaterials(search.searchIndexed(query, limit));
+    }
+
+    private static List<Material> toMaterials(List<NoteEmbeddingRepository.Hit> hits) {
+        return hits.stream()
+                .filter(h -> h.similarity() >= MIN_SIMILARITY)
+                .filter(h -> hasText(h.snippet()))
+                .map(h -> new Material(h.title(), truncate(h.snippet()), h.similarity(), h.noteId()))
+                .toList();
     }
 
     /** 只给标题（前端展示"参考了哪些笔记"用）。 */

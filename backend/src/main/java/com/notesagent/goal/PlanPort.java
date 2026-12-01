@@ -27,7 +27,18 @@ public interface PlanPort {
     }
 
     record Plan(String goal, List<Node> nodes, List<Edge> edges, List<String> order,
-                String rationale) {
+                String rationale, JsonNode toolTrace, Plan baseline, JsonNode usage) {
+        public Plan(String goal, List<Node> nodes, List<Edge> edges, List<String> order,
+                    String rationale, JsonNode toolTrace, Plan baseline) {
+            this(goal, nodes, edges, order, rationale, toolTrace, baseline, null);
+        }
+        public Plan(String goal, List<Node> nodes, List<Edge> edges, List<String> order, String rationale) {
+            this(goal, nodes, edges, order, rationale, null, null);
+        }
+
+        public Plan withExecution(JsonNode trace, JsonNode calls) {
+            return new Plan(goal, nodes, edges, order, rationale, trace, null, calls);
+        }
     }
 
     Plan propose(UUID ownerId, String goal, List<TermRef> existingTerms, List<EdgeRef> existingEdges);
@@ -41,4 +52,5 @@ public interface PlanPort {
                          List<com.notesagent.retrieval.Material> materials, JsonNode learningIntent) {
         return propose(ownerId, goal, existingTerms, existingEdges, materials);
     }
+
 }

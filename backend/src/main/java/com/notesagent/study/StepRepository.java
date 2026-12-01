@@ -81,14 +81,6 @@ public class StepRepository {
         });
     }
 
-    /** 关闭该目标术语下所有开放段（确认掌握或放弃时调用）。 */
-    public void closeOpen(UUID ownerId, UUID objectiveTermId) {
-        tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "update app.session_steps set status = 'closed', closed_at = now() "
-                        + "where owner_id = ? and objective_term_id = ? and status = 'open'",
-                ownerId, objectiveTermId));
-    }
-
     public int countNewTerms(UUID ownerId, UUID stepId) {
         Long n = tenantJdbc.inTenant(ownerId, jdbc -> jdbc.queryForObject(
                 "select count(*) from app.session_step_new_terms where step_id = ?",

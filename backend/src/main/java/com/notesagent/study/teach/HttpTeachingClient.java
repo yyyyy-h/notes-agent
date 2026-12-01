@@ -1,5 +1,7 @@
 package com.notesagent.study.teach;
 
+import com.notesagent.study.LearningPreferences;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.notesagent.api.ApiException;
 import com.notesagent.goal.PlanPort;
@@ -24,10 +26,12 @@ import org.springframework.web.client.RestClientException;
 @Component
 @ConditionalOnProperty(name = "agent.enabled", havingValue = "true")
 public class HttpTeachingClient {
+    private final LearningPreferences.Store preferences;
     private final RestClient client;
 
-    public HttpTeachingClient(@Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
+    public HttpTeachingClient(LearningPreferences.Store preferences, @Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
                               @Value("${agent.timeout-seconds:60}") int timeoutSeconds) {
+        this.preferences = preferences;
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
         factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
@@ -48,6 +52,7 @@ public class HttpTeachingClient {
         if (term.definition() != null && !term.definition().isBlank()) termFact.put("definition", term.definition());
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", termFact);
+        preferences.addTo(term.ownerId(), facts);
         if (!anchors.isEmpty()) facts.put("anchors", anchors);
         if (task != null) facts.put("teaching_task", task);
         if (understanding != null) facts.put("node_understanding", understanding);
@@ -82,6 +87,6 @@ public class HttpTeachingClient {
             if (termName.isBlank()) throw new ApiException(503, "AGENT_TEACH_UNAVAILABLE", "教学服务返回的术语格式有误");
             declared.add(new ExplanationProposer.DeclaredTerm(termName, item.path("definition").asText(null)));
         }
-        return new ExplanationProposer.Proposal(explanation, declared);
+        return new ExplanationProposer.Proposal(explanation, declared, response.path("model_calls"));
     }
 }

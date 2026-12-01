@@ -4,10 +4,20 @@ import App from './App';
 
 type Handler = [method: string, urlFragment: string, body: unknown, status?: number];
 
+function dialogueStream(response: object) {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`event:done\ndata:${JSON.stringify(response)}\n\n`));
+      controller.close();
+    },
+  });
+}
+
 const SSE_TEACH_DONE =
   'event:done\ndata:{"status":"explained",'
   + '"explanation":"幂等指同一请求重复执行对状态影响相同。",'
   + '"newTerms":["进程"],"newTermCount":1,'
+  + '"usage":[{"role":"node","tokens_in":400,"tokens_out":80}],'
   + '"diagram":{"knowledgeMap":"重试 → 幂等","mechanismSteps":['
   + '{"id":"step-1","text":"收到第一次请求。"},{"id":"step-2","text":"重试时检查处理记录。"}],'
   + '"commentary":"幂等指同一请求重复执行对状态影响相同。"}}\n\n';
@@ -78,6 +88,39 @@ describe('App（聊天式）', () => {
     render(<App />);
     expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument();
     expect(screen.getByText(/注册已关闭/)).toBeInTheDocument();
+  });
+
+  it('可从聊天顶部修改已保存的跨会话学习偏好', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const fetchMock = mockFetch([
+      ['GET', '/api/learning-preferences', { structure: '', examples: '', pace: '' }],
+      ['GET', '/api/learning-preferences/suggestions', [{
+        field: 'structure', text: '先看整体关系', conversations: 2, evidence: ['先看整体让我理解了'],
+      }]],
+      ['PUT', '/api/learning-preferences', { structure: '先看整体关系', examples: '', pace: '' }],
+    ]);
+    render(<App />);
+    const dialogPrototype = HTMLDialogElement.prototype;
+    const nativeShowModal = Object.getOwnPropertyDescriptor(dialogPrototype, 'showModal');
+    if (!nativeShowModal) {
+      Object.defineProperty(dialogPrototype, 'showModal', {
+        configurable: true,
+        value(this: HTMLDialogElement) { this.open = true; },
+      });
+    }
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '学习偏好' }));
+    } finally {
+      if (!nativeShowModal) Reflect.deleteProperty(dialogPrototype, 'showModal');
+    }
+    fireEvent.click(await screen.findByText(/来自 2 段对话/));
+    fireEvent.click(await screen.findByRole('button', { name: '填入偏好' }));
+    expect(screen.getByRole('textbox', { name: '讲解结构' })).toHaveValue('先看整体关系');
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const saved = fetchMock.mock.calls.find(([url, init]) => url === '/api/learning-preferences' && init?.method === 'PUT');
+    expect(JSON.parse(String(saved?.[1]?.body)).structure).toBe('先看整体关系');
   });
 
   it('登录失败时显示后端错误信息', async () => {
@@ -223,6 +266,8 @@ describe('App（聊天式）', () => {
       await screen.findByText('幂等指同一请求重复执行对状态影响相同。', {}, { timeout: 4000 }),
     ).toBeInTheDocument();
     expect(screen.queryByText('正在调整讲解…')).toBeNull();
+    expect(screen.getByLabelText('查看最近模型用量')).toHaveTextContent('480 tok');
+    expect(screen.getByLabelText('查看最近模型用量')).not.toHaveAttribute('aria-description');
     expect(screen.getByRole('region', { name: '知识地图' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: '机制图' })).toHaveTextContent('重试时检查处理记录。');
     expect(screen.queryByRole('button', { name: /追问/ })).toBeNull();
@@ -276,7 +321,7 @@ describe('App（聊天式）', () => {
     expect(await screen.findByText('再决定下一步。')).toBeInTheDocument();
     expect(screen.getByText(/已完成处理/)).toBeInTheDocument();
     expect(screen.getByText('缓存命中 50%')).toBeInTheDocument();
-    const usage = screen.getByLabelText('查看本轮模型用量');
+    const usage = screen.getByLabelText('查看最近模型用量');
     expect(usage).toHaveAccessibleDescription('预算峰值 1.3%');
     expect(screen.getByTitle('预算峰值 1.3%').firstElementChild)
       .toHaveStyle({ '--usage-progress': '1.25%' });
@@ -621,6 +666,7 @@ describe('App（聊天式）', () => {
       }] }],
       ['GET', '/api/sessions/s1', session],
       ['GET', '/api/terms/t1', { id: 't1', names: [{ display: '线程', kind: 'canonical' }] }],
+      ['POST', '/api/conversations/respond/stream', () => dialogueStream({ action: 'workflow', studyAction: 'confirm' })],
       ['POST', '/api/terms/t1/confirm', { status: 'confirmed' }],
       ['POST', '/api/sessions/s1/next', { completed: true }],
       ['GET', '/api/notes/n1', note],
@@ -660,6 +706,14 @@ describe('App（聊天式）', () => {
 
   it('学习途中可以追问：答疑不改变进度', async () => {
     sessionStorage.setItem('notes-agent.token', 't-1');
+    let draftAttempts = 0;
+    const responses = [
+      { action: 'reply', answer: '实体是文本里能指代某样东西的片段。', meta: '已记录节点纠正 v1' },
+      { action: 'workflow', studyAction: 'recite' },
+      { action: 'reply', answer: '我还不确定你这轮想问什么。' },
+      { action: 'workflow', studyAction: 'note_current' },
+      { action: 'workflow', studyAction: 'note_current' },
+    ];
     const session = {
       sessionId: 's1', targetTermId: 't1', status: 'active',
       currentTermId: 't1', currentTermStatus: 'explained',
@@ -677,16 +731,19 @@ describe('App（聊天式）', () => {
         id: 't1', status: 'explained', definition: null,
         names: [{ display: '实体识别', kind: 'canonical' }],
       }],
-      ['POST', '/api/terms/t1/ask', {
-        termId: 't1', status: 'answered',
-        answer: '实体是文本里能指代某样东西的片段。', newTerms: [], nodeCorrectionVersion: 1,
-      }],
+      ['POST', '/api/conversations/respond/stream', () => dialogueStream({ ...responses.shift(), usage: [{
+        role: 'node', tokens_in: 100, tokens_out: 10,
+        context: { budget: 320000, system_tokens: 40, context_tokens: 30, history_tokens: 30 },
+      }] })],
       ['POST', '/api/conversations/c1/messages', { id: 'saved-correction' }],
       ['POST', '/api/terms/t1/self-confirm', { status: 'confirmed' }],
       ['POST', '/api/terms/t1/restatement', { status: 'explained', missingElements: ['边界'] }],
       ['POST', '/api/sessions/s1/next', { completed: true }],
-      ['POST', '/api/terms/t1/note-draft', {
-        noteId: 'n1', title: '实体识别草稿', body: '整理已讲过的内容', concepts: [], relations: [],
+      ['POST', '/api/terms/t1/note-draft', () => {
+        draftAttempts += 1;
+        if (draftAttempts === 1) throw new TypeError('connection lost');
+        return { noteId: 'n1', title: '实体识别草稿', body: '整理已讲过的内容', concepts: [], relations: [],
+          usage: [{ role: 'note', tokens_in: 200, tokens_out: 40 }] };
       }],
     ]);
 
@@ -703,26 +760,44 @@ describe('App（聊天式）', () => {
       await screen.findByText('实体是文本里能指代某样东西的片段。'),
     ).toBeInTheDocument();
     expect(screen.getByText(/已记录节点纠正 v1/)).toBeInTheDocument();
-    // 走的是答疑接口，不是复述接口
     const urls = fetchMock.mock.calls.map((c) => String(c[0]));
-    expect(urls.some((u) => u.includes('/ask'))).toBe(true);
+    expect(urls.some((u) => u.includes('/ask') || u.includes('/study-intent'))).toBe(false);
     expect(urls.some((u) => u.includes('/restatement'))).toBe(false);
-    const askCall = fetchMock.mock.calls.find(([url]) => String(url).includes('/ask'));
+    const askCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/respond/stream'));
     expect(JSON.parse(String(askCall?.[1]?.body))).toMatchObject({
-      question: '第1步我懂了，我卡的是第2步的边界', sourceMessageId: 'saved-correction',
+      text: '第1步我懂了，我卡的是第2步的边界', sessionId: 's1',
     });
     fireEvent.change(box, { target: { value: '第一步标出候选片段，第二步判断这些片段的类型。' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByText(/缺 边界/)).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: '嗯……' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByText(/我还不确定你这轮/)).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/restatement'))).toHaveLength(1);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/note-draft'))).toBe(false);
+
+    fireEvent.change(box, { target: { value: '可以，记入笔记吧' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByText(/暂时没能获取笔记草稿/)).toBeInTheDocument();
+    const operationId = sessionStorage.getItem('notes-agent.draft-operation:c1:t1');
+    expect(operationId).toBeTruthy();
+    fireEvent.change(box, { target: { value: '可以，记入笔记吧' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByText('笔记草稿：实体识别草稿')).toBeInTheDocument();
+    expect(screen.getByLabelText('查看最近模型用量')).toHaveTextContent('350 tok');
+    expect(screen.getByText('笔记草稿生成')).toBeInTheDocument();
+    const draftCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/note-draft'));
+    const noteIntents = fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/respond/stream')
+      && JSON.parse(String(init?.body)).text === '可以，记入笔记吧');
+    expect(noteIntents).toHaveLength(2);
+    expect(JSON.parse(String(noteIntents[0][1]?.body)).sessionId).toBe('s1');
+    expect(draftCalls.map(([, init]) => new Headers(init?.headers).get('Idempotency-Key')))
+      .toEqual([operationId, operationId]);
+    expect(sessionStorage.getItem('notes-agent.draft-operation:c1:t1')).toBeNull();
     const selfConfirmButton = await screen.findByRole('button', { name: /我确实懂了/ });
     await waitFor(() => expect(selfConfirmButton).toBeEnabled());
     fireEvent.click(selfConfirmButton);
     expect(await screen.findByText(/学习完成。想深入了解/)).toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/note-draft'))).toBe(false);
-
-    fireEvent.change(box, { target: { value: '帮我把刚才的讲解整理成笔记' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByText('笔记草稿：实体识别草稿')).toBeInTheDocument();
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/note-draft'))).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/note-draft'))).toHaveLength(2);
   });
 });

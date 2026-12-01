@@ -2,6 +2,7 @@ package com.notesagent.notes;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.notesagent.tenant.TenantContext;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -25,14 +26,17 @@ public class HttpNoteClient implements NotePort {
     private static final Logger log = LoggerFactory.getLogger(HttpNoteClient.class);
 
     private final RestClient restClient;
+    private final String gatewayToken;
     private final ObjectMapper mapper = new ObjectMapper();
 
     public HttpNoteClient(@Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
-                          @Value("${agent.timeout-seconds:60}") int timeoutSeconds) {
+                          @Value("${agent.timeout-seconds:60}") int timeoutSeconds,
+                          @Value("${TEACHING_SCENE_TOKEN:}") String gatewayToken) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
         factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
         this.restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+        this.gatewayToken = gatewayToken;
     }
 
     @Override
@@ -42,6 +46,11 @@ public class HttpNoteClient implements NotePort {
 
     @Override
     public Draft generate(String termName, String explanation, List<String> anchors) {
+        return generate(UUID.randomUUID(), termName, explanation, anchors);
+    }
+
+    @Override
+    public Draft generate(UUID operationId, String termName, String explanation, List<String> anchors) {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", termName));
         facts.put("explanation", explanation);
@@ -49,7 +58,7 @@ public class HttpNoteClient implements NotePort {
                 .map(n -> Map.of("name", n, "status", "confirmed")).toList());
 
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("request_id", UUID.randomUUID().toString());
+        body.put("request_id", operationId.toString());
         body.put("role", "note");
         body.put("locale", "zh-CN");
         body.put("facts", facts);
@@ -58,15 +67,27 @@ public class HttpNoteClient implements NotePort {
         try {
             String raw = restClient.post()
                     .uri("/v1/note")
+                    .headers(headers -> headers.setBearerAuth(gatewayToken))
+                    .header("X-Owner-Id", TenantContext.require().toString())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()
                     .body(String.class);
             JsonNode root = mapper.readTree(raw);
-            if (!"ok".equals(root.path("status").asText())) {
-                throw new IllegalStateException("笔记生成未返回结果："
-                        + root.path("error").path("message").asText());
+            if (!operationId.toString().equals(root.path("request_id").asText())
+                    || !"ok".equals(root.path("status").asText())) {
+                throw new IllegalStateException("笔记生成未返回本次操作的有效结果");
             }
+            JsonNode trace = root.path("tool_trace");
+            if (!"prepare_note_draft".equals(trace.path("tool").asText())
+                    || !"ok".equals(trace.path("status").asText())
+                    || trace.path("version").asInt() < 1
+                    || !trace.path("used").asBoolean()
+                    || trace.path("elapsedMs").asLong(-1) < 0) {
+                throw new IllegalStateException("笔记草稿工具记录无效");
+            }
+            var toolRun = new ToolRun(UUID.fromString(trace.path("callId").asText()),
+                    trace.path("version").asInt(), trace.path("elapsedMs").asLong());
             JsonNode payload = root.path("payload");
             List<Concept> concepts = new ArrayList<>();
             payload.path("concepts").forEach(c -> concepts.add(
@@ -80,10 +101,11 @@ public class HttpNoteClient implements NotePort {
                     payload.path("body").asText(""),
                     concepts, relations,
                     root.path("trace").path("prompt_version").asText("note-system-v1"),
-                    root.path("trace").path("model").asText("unknown"));
+                    root.path("trace").path("model").asText("unknown"),
+                    toolRun, root.path("model_calls"));
         } catch (Exception e) {
-            log.warn("笔记生成失败: {}", e.getMessage());
-            throw new IllegalStateException("笔记生成失败：" + e.getMessage(), e);
+            log.warn("笔记生成失败，operationId={}，error={}", operationId, e.getClass().getSimpleName());
+            throw new IllegalStateException("笔记生成失败，请重试", e);
         }
     }
 }

@@ -101,11 +101,22 @@ public class GoalService {
             }
         }
 
-        PlanPort.Plan plan = planPort.propose(ownerId, raw, existing, existingEdges,
-                materials.fromConversation(conversationId), learningIntent);
-        plan = dropMasteredPrerequisites(plan, ownerId);
-        validate(plan);
-        return plan;
+        var references = materials.fromConversation(conversationId);
+        PlanPort.Plan plan = planPort.propose(ownerId, raw, existing, existingEdges, references, learningIntent);
+        try {
+            var checked = dropMasteredPrerequisites(plan, ownerId);
+            validate(checked);
+            return checked.withExecution(plan.toolTrace(), plan.usage());
+        } catch (ApiException rejected) {
+            if (plan.baseline() == null) throw rejected;
+            var checked = dropMasteredPrerequisites(plan.baseline(), ownerId);
+            validate(checked);
+            var trace = plan.toolTrace();
+            if (trace instanceof com.fasterxml.jackson.databind.node.ObjectNode object) {
+                trace = object.deepCopy().put("used", false);
+            }
+            return checked.withExecution(trace, plan.usage());
+        }
     }
 
     /**
