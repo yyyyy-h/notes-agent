@@ -51,12 +51,7 @@ public class GoalController {
     @PostMapping("/propose")
     public Map<String, Object> propose(@jakarta.validation.Valid @RequestBody ProposeRequest request) {
         PlanPort.Plan plan = goals.propose(request.goal(), request.conversationId(), request.studyHandoffId());
-        var payload = new java.util.LinkedHashMap<>(toJson(plan));
-        if (request.studyHandoffId() != null) payload.put("studyHandoffId", request.studyHandoffId());
-        if (plan.toolTrace() != null) payload.put("toolTrace", plan.toolTrace());
-        var result = new java.util.LinkedHashMap<String, Object>(Map.of("goal", request.goal(), "plan", payload));
-        if (plan.usage() != null && plan.usage().isArray()) result.put("usage", plan.usage());
-        return result;
+        return GoalService.proposalPayload(request.goal(), request.studyHandoffId(), plan);
     }
 
     @PostMapping("/apply")
@@ -76,20 +71,4 @@ public class GoalController {
         return goals.apply(request.goal(), plan);
     }
 
-    private Map<String, Object> toJson(PlanPort.Plan plan) {
-        return Map.of(
-                "goal", plan.goal() == null ? "" : plan.goal(),
-                "nodes", plan.nodes().stream()
-                        .map(n -> Map.of("name", n.name(), "status", n.status(),
-                                "why", n.why() == null ? "" : n.why(),
-                                "focus", n.focus() == null ? "" : n.focus(),
-                                "nextUse", n.nextUse() == null ? "" : n.nextUse()))
-                        .toList(),
-                "edges", plan.edges() == null ? List.of() : plan.edges().stream()
-                        .map(e -> Map.of("from", e.from(), "to", e.to(), "type", e.type(),
-                                "why", e.why() == null ? "" : e.why()))
-                        .toList(),
-                "order", plan.order() == null ? List.of() : plan.order(),
-                "rationale", plan.rationale() == null ? "" : plan.rationale());
-    }
 }

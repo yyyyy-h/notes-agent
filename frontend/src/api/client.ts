@@ -57,8 +57,12 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return parsed as T;
 }
 
-export type DialogueStage = 'planner' | 'node' | 'compression';
-export type StudyAction = 'recite' | 'note_current' | 'note_previous' | 'teach' | 'confirm' | 'advance' | 'retry';
+export const isDialogueStage = (value: unknown): value is DialogueStage =>
+  value === 'planner' || value === 'node' || value === 'compression'
+  || value === 'web_search' || value === 'search_notes' || value === 'read_notes' || value === 'lookup_prerequisite';
+type ModelStage = 'planner' | 'node' | 'compression';
+export type DialogueStage = ModelStage | 'web_search' | 'search_notes' | 'read_notes' | 'lookup_prerequisite';
+export type StudyAction = 'recite' | 'note_current' | 'note_previous' | 'note_conversation' | 'teach' | 'confirm' | 'advance' | 'retry';
 export type LearningPreferences = { structure: string; examples: string; pace: string };
 export type LearningPreferenceSuggestion = {
   field: keyof LearningPreferences; text: string; conversations: number; evidence: string[];
@@ -70,8 +74,10 @@ export const saveLearningPreferences = (preferences: LearningPreferences) =>
   api<LearningPreferences>('/api/learning-preferences', { method: 'PUT', body: JSON.stringify(preferences) });
 
 export type HarnessCall = {
-  role: DialogueStage | 'intent' | 'note' | 'study_plan';
+  role: ModelStage | 'intent' | 'note' | 'study_plan';
   status?: string;
+  elapsed_ms?: number;
+  attempt?: number;
   tokens_in: number;
   tokens_out: number;
   cached_tokens?: number | null;
@@ -81,6 +87,7 @@ export type HarnessCall = {
     context_tokens: number;
     history_tokens: number;
     history_truncated?: boolean;
+    tool_call?: { tool: string; elapsedMs: number; status?: string; resultCount?: number };
     learning_preferences_applied?: boolean;
     intent_revision?: { version: number };
     node_understanding?: {
@@ -97,21 +104,35 @@ export type HarnessCall = {
 };
 
 type DialogueReply = (
-  { action: 'reply'; answer: string; materialReferences?: NoteReference[]; meta?: string;
-    toolTrace?: { status: string } }
+  { action: 'reply'; answer: string; materialReferences?: NoteReference[]; webReferences?: WebReference[];
+    meta?: string; approach?: string; replyReadyMs?: number; toolTrace?: { tool: string; status: string } }
   | { action: 'study'; goal: string; studyHandoffId?: string }
+  | { action: 'plan'; goal: string; plan: Plan; messageId: string }
   | { action: 'workflow'; studyAction: StudyAction }
+  | { action: 'note'; draft?: NoteDraft; noteUsage?: HarnessCall[] }
+  | { action: 'processing' }
+  | { action: 'failed'; message: string }
 ) & { usage?: HarnessCall[] };
 
+export type NodeModelSettings = {
+  model: 'deepseek-flash' | 'deepseek-v4-pro';
+  thinking: boolean;
+  temperature: number;
+  reasoningEffort: 'low' | 'high' | 'max';
+};
+
 export async function respondToDialogue(text: string, conversationId: string | undefined,
-                                        onStage: (stage: DialogueStage) => void, sessionId?: string): Promise<DialogueReply> {
+                                        onStage: (stage: DialogueStage | 'note' | 'plan') => void,
+                                        sessionId?: string, sourceMessageId?: string,
+                                        nodeModel?: NodeModelSettings, planning?: boolean): Promise<DialogueReply> {
   const token = getToken();
   const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
   if (token !== null) headers.set('Authorization', `Bearer ${token}`);
   const response = await fetch('/api/conversations/respond/stream', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ text, conversationId, sessionId }),
+    body: JSON.stringify({ text, conversationId, sessionId, sourceMessageId, nodeModel, planning,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({})) as { code?: string; message?: string };
@@ -121,7 +142,7 @@ export async function respondToDialogue(text: string, conversationId: string | u
   let reply: DialogueReply | undefined;
   await readEventStream(response, (event, data) => {
     const payload: unknown = JSON.parse(data);
-    if (event === 'stage' && (payload === 'planner' || payload === 'node' || payload === 'compression')) onStage(payload);
+    if (event === 'stage' && (payload === 'note' || payload === 'plan' || isDialogueStage(payload))) onStage(payload);
     if (event === 'done') reply = payload as DialogueReply;
     if (event === 'error') {
       const error = payload as { code: string; message: string; status?: number };
@@ -385,9 +406,9 @@ export const getSimilar = (termId: string, k = 1, threshold = 0.7) =>
     `/api/terms/${termId}/similar?k=${k}&threshold=${threshold}`,
   );
 
-/** 为术语生成笔记草稿（用最近一次讲解原文） */
-export const createNoteDraft = (termId: string, operationId: string) =>
-  api<{
+export type MindMap = { topic: string; branches: { label: string; items: string[] }[] };
+
+export type NoteDraft = {
     noteId: string;
     title: string;
     body: string;
@@ -395,9 +416,21 @@ export const createNoteDraft = (termId: string, operationId: string) =>
     relations: string[];
     status: string;
     usage?: unknown;
-  }>(`/api/terms/${termId}/note-draft`, {
+    mindMap?: MindMap;
+};
+
+/** 为术语生成笔记草稿（用最近一次讲解原文） */
+export const createNoteDraft = (termId: string, operationId: string) =>
+  api<NoteDraft>(`/api/terms/${termId}/note-draft`, {
     method: 'POST',
     headers: { 'Idempotency-Key': operationId },
+  });
+
+export const createConversationNoteDraft = (conversationId: string, sourceMessageId: string, operationId: string) =>
+  api<NoteDraft>('/api/notes/conversation-draft', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': operationId },
+    body: JSON.stringify({ conversationId, sourceMessageId }),
   });
 
 /** 采用草稿：笔记转正 + 概念/关系入图谱 */
@@ -480,6 +513,7 @@ export const applyGoal = (goal: string, plan: Plan) =>
 // ---------- 多会话 ----------
 
 export type NoteReference = { noteId: string; title: string };
+export type WebReference = { url: string; title: string };
 export type NoteSource = NoteReference & { excerpt: string };
 
 export type Conversation = {
@@ -497,6 +531,11 @@ export type StoredMessage = {
   createdAt: string;
 };
 
+export type StoredTurn =
+  | { state: 'running'; stage: 'thinking' | 'note' | 'plan'; stages?: DialogueStage[]; elapsedMs?: number }
+  | { state: 'completed'; result?: Extract<DialogueReply, { action: 'note' }> }
+  | { state: 'failed'; message: string };
+
 export const listConversations = () =>
   api<{ items: Conversation[]; total: number }>('/api/conversations');
 
@@ -507,7 +546,7 @@ export const createConversation = (title?: string, source?: { noteId: string; ex
   });
 
 export const listMessages = (conversationId: string) =>
-  api<{ items: StoredMessage[]; total: number }>(
+  api<{ items: StoredMessage[]; total: number; tasks?: Record<string, StoredTurn> }>(
     `/api/conversations/${conversationId}/messages`,
   );
 
@@ -608,6 +647,8 @@ export type NoteItem = {
   title: string;
   body: string;
   bodyFormat: 'markdown' | 'html';
+  personalContext?: boolean | null;
+  mindMap?: MindMap;
   status: 'draft' | 'active';
   source: 'user' | 'agent';
   termId: string | null;
@@ -651,6 +692,29 @@ export const listNotes = (filter?: { notebookId?: string; unfiled?: boolean; age
 
 export const listNotebooks = () =>
   api<{ items: Notebook[]; unfiledCount: number; agentCount?: number }>('/api/notebooks');
+
+export type MemoryKind = 'preference' | 'constraint' | 'interest' | 'tendency' | 'recent';
+export type MemoryInput = { kind: MemoryKind; content: string; observedOn: string; sourceNoteId: string | null };
+export type MemoryEntry = MemoryInput & {
+  id: string; state: 'candidate' | 'confirmed'; sourceNoteTitle: string | null;
+  sourceMessageId: string | null; conversationId: string | null; evidence: string | null;
+};
+export type UserMemorySettings = { entries: MemoryEntry[]; notebookIds: string[] };
+export const getUserMemory = () => api<UserMemorySettings>('/api/user-memory');
+export const saveUserMemory = (value: MemoryInput, id?: string) =>
+  api<UserMemorySettings>(id ? `/api/user-memory/${id}` : '/api/user-memory', {
+    method: id ? 'PUT' : 'POST', body: JSON.stringify(value),
+  });
+export const removeUserMemory = (id: string) =>
+  api<UserMemorySettings>(`/api/user-memory/${id}`, { method: 'DELETE' });
+export const setPersonalNotebook = (id: string, enabled: boolean) =>
+  api<UserMemorySettings>(`/api/user-memory/notebooks/${id}`, {
+    method: 'PUT', body: JSON.stringify({ enabled }),
+  });
+export const setPersonalNote = (id: string, enabled: boolean | null) =>
+  api<{ ok: boolean }>(`/api/user-memory/notes/${id}`, {
+    method: 'PUT', body: JSON.stringify({ enabled }),
+  });
 
 export const createNotebook = (name: string) =>
   api<Notebook>('/api/notebooks', { method: 'POST', body: JSON.stringify({ name }) });

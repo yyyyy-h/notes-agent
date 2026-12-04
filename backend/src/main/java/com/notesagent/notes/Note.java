@@ -16,5 +16,7 @@ public record Note(
         UUID notebookId,
         Instant createdAt,
         Instant updatedAt,
-        Instant deletedAt) {
+        Instant deletedAt,
+        com.fasterxml.jackson.databind.JsonNode mindMap,
+        Boolean personalContext) {
 }

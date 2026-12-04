@@ -3,6 +3,7 @@ package com.notesagent.notes;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -47,7 +48,10 @@ class NoteAdoptTest {
                 List.of(new Concept("幂等", "重复执行结果不变"),
                         new Concept("幂等键", "用于识别同一请求的标识")),
                 List.of(new Relation("幂等键", "幂等", "used_for", "用幂等键去重")),
-                "note-system-v1", "stub-model", new ToolRun(UUID.randomUUID(), 1, 18));
+                "note-system-v2", "stub-model", new ToolRun(UUID.randomUUID(), 1, 18), null,
+                new ObjectMapper().valueToTree(java.util.Map.of("topic", "幂等", "branches", List.of(
+                        java.util.Map.of("label", "用法", "items", List.of("安全重试")),
+                        java.util.Map.of("label", "实现", "items", List.of("用幂等键去重"))))));
 
         @Override
         public boolean enabled() {
@@ -91,6 +95,8 @@ class NoteAdoptTest {
     private com.notesagent.tenant.TenantAwareJdbc tenantJdbc;
     @Autowired
     private NoteDraftOperations operations;
+    @Autowired
+    private com.notesagent.chat.ConversationRepository conversations;
 
     private java.util.UUID ownerId;
 
@@ -127,6 +133,36 @@ class NoteAdoptTest {
     }
 
     @Test
+    void conversationNoteMindMapSurvivesAdoptionAndCanBeReplayed() throws Exception {
+        String token = login();
+        var created = mvc.perform(post("/api/conversations").header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON).content("{\"title\":\"重试讨论\"}"))
+                .andExpect(status().isOk()).andReturn();
+        var conversation = UUID.fromString(objectMapper.readTree(created.getResponse().getContentAsString()).path("id").asText());
+        UUID requestId = UUID.randomUUID();
+        conversations.appendMessage(ownerId, conversation, UUID.randomUUID(), "agent", "重复执行产生相同结果。", null);
+        conversations.appendMessage(ownerId, conversation, requestId, "you", "生成笔记和思维导图", null);
+        var request = post("/api/notes/conversation-draft").header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", UUID.randomUUID()).contentType(APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(java.util.Map.of(
+                        "conversationId", conversation, "sourceMessageId", requestId)));
+        var draft = mvc.perform(request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.mindMap.branches.length()").value(2)).andReturn();
+        var noteId = objectMapper.readTree(draft.getResponse().getContentAsString()).path("noteId").asText();
+        mvc.perform(post("/api/notes/" + noteId + "/adopt").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/notes/" + noteId).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.mindMap.topic").value("幂等"));
+        mvc.perform(patch("/api/notes/" + noteId).header("Authorization", "Bearer " + token)
+                        .contentType(APPLICATION_JSON)
+                        .content("{\"body\":\"<p>更新后的正文</p>\",\"bodyFormat\":\"html\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.body").value("<p>更新后的正文</p>"))
+                .andExpect(jsonPath("$.mindMap.branches[0].items[0]").value("安全重试"));
+        mvc.perform(request).andExpect(status().isOk()).andExpect(jsonPath("$.noteId").value(noteId));
+    }
+
+    @Test
     void recoversCommittedDraftWithoutGeneratingAgain() throws Exception {
         String token = login();
         String term = explainedTerm(token, "幂等");
@@ -157,7 +193,7 @@ class NoteAdoptTest {
         String token = login();
         String term = explainedTerm(token, "幂等");
         UUID operation = UUID.randomUUID();
-        UUID firstLease = operations.claim(ownerId, operation, UUID.fromString(term)).leaseId();
+        UUID firstLease = operations.claim(ownerId, operation, UUID.fromString(term), null).leaseId();
         var request = post("/api/terms/" + term + "/note-draft")
                 .header("Authorization", "Bearer " + token).header("Idempotency-Key", operation);
         mvc.perform(request).andExpect(status().isConflict())
@@ -166,7 +202,7 @@ class NoteAdoptTest {
                 update app.note_draft_operations set lease_until = now() - interval '1 second'
                 where owner_id = ? and operation_id = ?
                 """, ownerId, operation));
-        UUID newLease = operations.claim(ownerId, operation, UUID.fromString(term)).leaseId();
+        UUID newLease = operations.claim(ownerId, operation, UUID.fromString(term), null).leaseId();
         org.assertj.core.api.Assertions.assertThatThrownBy(
                 () -> operations.complete(ownerId, operation, firstLease, UUID.randomUUID(), () -> {}))
                 .isInstanceOf(com.notesagent.api.ApiException.class);

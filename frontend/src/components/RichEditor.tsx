@@ -259,6 +259,7 @@ export type RichEditorProps = {
   editable?: boolean;
   placeholder?: string;
   toolbarActions?: ReactNode;
+  beforeContent?: ReactNode;
   /** 粘贴/拖入图片时调用：上传并返回图片 URL（失败返回 null） */
   onUploadImage?: (file: File) => Promise<string | null>;
 };
@@ -278,6 +279,7 @@ export default function RichEditor({
   placeholder = '开始写…',
   onUploadImage,
   toolbarActions,
+  beforeContent,
 }: RichEditorProps) {
   const [canvasTool, setCanvasTool] = useState<'text' | 'pen' | null>(null);
   const placingTextBox = canvasTool === 'text';
@@ -590,6 +592,7 @@ export default function RichEditor({
           {toolbarActions}
         </div>
       )}
+      {beforeContent}
       <div className="rich-canvas-viewport" ref={canvasViewport}>
         <div className={freeLayout ? 'note-canvas-body fitted-note-canvas' : 'note-canvas-body'}
              onMouseMove={editable ? (event) => {

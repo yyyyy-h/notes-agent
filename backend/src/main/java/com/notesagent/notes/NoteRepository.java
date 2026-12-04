@@ -64,7 +64,8 @@ public class NoteRepository {
 
     public Optional<Map<String, Object>> findRaw(UUID ownerId, UUID noteId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
-                        "select id, title, body, status, source, term_id, extraction::text as extraction "
+                        "select id, title, body, status, source, term_id, extraction::text as extraction, "
+                                + "(provenance->'mindMap')::text as mind_map "
                                 + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
                         (rs, i) -> {
                             Map<String, Object> m = new java.util.LinkedHashMap<>();
@@ -75,6 +76,7 @@ public class NoteRepository {
                             m.put("source", rs.getString("source"));
                             m.put("termId", rs.getObject("term_id", UUID.class));
                             m.put("extraction", rs.getString("extraction"));
+                            m.put("mindMap", rs.getString("mind_map"));
                             return m;
                         },
                         noteId, ownerId)
@@ -92,7 +94,7 @@ public class NoteRepository {
         return tenantJdbc.inTenant(ownerId, jdbc -> {
             List<Note> rows = jdbc.query(
                     "select id, owner_id, title, body, body_format, status, source, term_id, notebook_id, "
-                            + "created_at, updated_at, deleted_at "
+                            + "created_at, updated_at, deleted_at, personal_context, (provenance->'mindMap')::text as mind_map "
                             + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
                     NoteRepository::mapRow, noteId, ownerId);
             return rows.stream().findFirst();
@@ -114,7 +116,7 @@ public class NoteRepository {
     public List<Note> list(UUID ownerId, int limit, UUID notebookId, boolean unfiledOnly, boolean agentOnly) {
         StringBuilder sql = new StringBuilder(
                 "select id, owner_id, title, body, body_format, status, source, term_id, notebook_id, "
-                        + "created_at, updated_at, deleted_at "
+                        + "created_at, updated_at, deleted_at, personal_context, (provenance->'mindMap')::text as mind_map "
                         + "from app.notes where owner_id = ? and deleted_at is null ");
         if (agentOnly) {
             sql.append("and source = 'agent' ");
@@ -179,6 +181,18 @@ public class NoteRepository {
                 rs.getObject("notebook_id", UUID.class),
                 rs.getTimestamp("created_at").toInstant(),
                 rs.getTimestamp("updated_at").toInstant(),
-                rs.getTimestamp("deleted_at") == null ? null : rs.getTimestamp("deleted_at").toInstant());
+                rs.getTimestamp("deleted_at") == null ? null : rs.getTimestamp("deleted_at").toInstant(),
+                readMindMap(rs.getString("mind_map")), rs.getObject("personal_context", Boolean.class));
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    private static com.fasterxml.jackson.databind.JsonNode readMindMap(String json) {
+        if (json == null) return null;
+        try {
+            return JSON.readTree(json);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("思维导图数据无效", e);
+        }
     }
 }

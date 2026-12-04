@@ -22,10 +22,10 @@ public interface NotePort {
     }
 
     record Draft(String title, String body, List<Concept> concepts, List<Relation> relations,
-                 String promptVersion, String model, ToolRun toolRun, JsonNode usage) {
+                 String promptVersion, String model, ToolRun toolRun, JsonNode usage, JsonNode mindMap) {
         public Draft(String title, String body, List<Concept> concepts, List<Relation> relations,
                      String promptVersion, String model, ToolRun toolRun) {
-            this(title, body, concepts, relations, promptVersion, model, toolRun, null);
+            this(title, body, concepts, relations, promptVersion, model, toolRun, null, null);
         }
         public Draft(String title, String body, List<Concept> concepts, List<Relation> relations,
                      String promptVersion, String model) {

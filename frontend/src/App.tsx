@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getToken, setToken, type Conversation } from './api/client';
 import {
   createConversation,
@@ -7,8 +7,9 @@ import {
 } from './api/client';
 import ChatView from './views/ChatView';
 import LearningPreferencesDialog from './components/LearningPreferencesDialog';
+import UserMemoryDialog from './components/UserMemoryDialog';
 import AppRail, { type RailView } from './components/AppRail';
-import ConversationSidebar from './views/ConversationSidebar';
+import ConversationSidebar, { ConversationSidebarToggle } from './views/ConversationSidebar';
 import DashboardView from './views/DashboardView';
 import LoginView from './views/LoginView';
 import GraphView from './views/GraphView';
@@ -16,6 +17,8 @@ import NotesView from './views/NotesView';
 import ReviewView from './views/ReviewView';
 
 const ACTIVE_CONVERSATION_KEY = 'notes-agent.activeConversation';
+const SIDEBAR_KEY = 'notes-agent.conversationSidebarCollapsed';
+const MOBILE_LAYOUT = '(max-width: 720px)';
 
 /**
  * 应用外壳：左侧对话列表 + 右侧聊天。术语库是它的管理视图。
@@ -24,13 +27,55 @@ const ACTIVE_CONVERSATION_KEY = 'notes-agent.activeConversation';
  */
 export default function App() {
   const [showPreferences, setShowPreferences] = useState(false);
+  const [showMemory, setShowMemory] = useState(false);
   const [loggedIn, setLoggedIn] = useState(getToken() !== null);
   const [view, setView] = useState<RailView>('chat');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const submittedTurns = useRef(new Set<string>());
   const [showConversations, setShowConversations] = useState(false);
+  const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia?.(MOBILE_LAYOUT).matches ?? false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const sidebarVisible = mobileLayout ? showConversations : !sidebarCollapsed;
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const moveToggleFocus = useRef(false);
   const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const media = window.matchMedia?.(MOBILE_LAYOUT);
+    if (!media) return;
+    const update = () => setMobileLayout(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
+    if (!moveToggleFocus.current) return;
+    moveToggleFocus.current = false;
+    sidebarToggle.current?.focus();
+  }, [sidebarCollapsed]);
+
+  function toggleSidebar() {
+    if (mobileLayout) {
+      setShowConversations((open) => !open);
+      return;
+    }
+    const collapsed = !sidebarCollapsed;
+    moveToggleFocus.current = true;
+    setSidebarCollapsed(collapsed);
+    try {
+      localStorage.setItem(SIDEBAR_KEY, String(collapsed));
+    } catch {
+      // The toggle still works when browser storage is unavailable.
+    }
+  }
 
   const reload = useCallback(async (): Promise<Conversation[]> => {
     const result = await listConversations();
@@ -121,6 +166,9 @@ export default function App() {
   return (
     <div className="shell">
       {showPreferences && <LearningPreferencesDialog onClose={() => setShowPreferences(false)} />}
+      {showMemory && <UserMemoryDialog onClose={() => setShowMemory(false)}
+        onOpenNote={(id) => { setShowMemory(false); setOpeningNoteId(id); setView('notes'); }}
+        onOpenConversation={(id) => { setShowMemory(false); setCurrentId(id); setView('chat'); }} />}
       {/* 一级导航：知识库入口只在这里，不在对话侧栏、也不在页面右上角 */}
       <AppRail view={view} onChange={(next) => {
         setShowConversations(false);
@@ -135,7 +183,11 @@ export default function App() {
         <ConversationSidebar
           conversations={conversations}
           currentId={currentId}
-          mobileOpen={showConversations}
+          visible={sidebarVisible}
+          mobileOpen={mobileLayout && showConversations}
+          headerAction={!mobileLayout && sidebarVisible && (
+            <ConversationSidebarToggle ref={sidebarToggle} expanded onClick={toggleSidebar} />
+          )}
           onSelect={(id) => {
             setCurrentId(id);
             setShowConversations(false);
@@ -163,15 +215,15 @@ export default function App() {
           <ChatView
             key={currentId ?? 'none'}
             conversationId={currentId}
+            submittedTurns={submittedTurns.current}
             conversationTitle={conversations.find((item) => item.id === currentId)?.title}
+            headerStart={(mobileLayout || !sidebarVisible) && (
+              <ConversationSidebarToggle ref={sidebarToggle} expanded={sidebarVisible} onClick={toggleSidebar} />
+            )}
             headerActions={(
               <>
-                <button className="ghost conversation-toggle" aria-expanded={showConversations}
-                        aria-controls="conversation-sidebar"
-                        onClick={() => setShowConversations((open) => !open)}>
-                  {showConversations ? '关闭列表' : '对话列表'}
-                </button>
                 <button className="ghost" onClick={() => setShowPreferences(true)}>学习偏好</button>
+                <button className="ghost" onClick={() => setShowMemory(true)}>Agent 记忆</button>
                 <button className="ghost" onClick={logout}>退出登录</button>
               </>
             )}

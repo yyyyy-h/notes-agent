@@ -2,12 +2,49 @@ import json
 from dataclasses import asdict
 from uuid import uuid4
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.dialogue import DialogueRequest, Discussion, NodeUnderstanding
 from app.provider import Completion, DeepSeekProvider
 from app.teaching_api import require_store, run_dialogue
+
+
+@pytest.mark.parametrize("thinking", [True, False])
+def test_node_model_selection_sets_the_actual_provider_request(monkeypatch, thinking):
+    calls = []
+
+    class Store:
+        def save_dialogue_trace(self, *args):
+            pass
+
+    def post(url, **kwargs):
+        payload = kwargs["json"]
+        calls.append(payload)
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"choices": [
+            {"message": {"content": '{"answer":"故事从这儿开始。","local":{}}'}},
+        ]})
+
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "deepseek-flash")
+    req = DialogueRequest(text="继续讲故事",
+                          previous=Discussion(originalQuestion="讲故事", situation="", tension="", outcome=""),
+                          nodeModel={"model": "deepseek-v4-pro", "thinking": thinking,
+                                     "temperature": 0.7, "reasoningEffort": "max"})
+    result = run_dialogue(req, uuid4(), Store())
+    assert result.answer == "故事从这儿开始。"
+    assert len(calls) == 1
+    assert calls[0]["model"] == "deepseek-v4-pro"
+    assert calls[0]["thinking"] == {"type": "enabled" if thinking else "disabled"}
+    if thinking:
+        assert calls[0]["reasoning_effort"] == "max"
+        assert "temperature" not in calls[0]
+    else:
+        assert calls[0]["temperature"] == 0.7
+        assert "reasoning_effort" not in calls[0]
 
 
 def test_explicit_node_correction_is_versioned_and_passed_only_to_node(monkeypatch):

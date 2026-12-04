@@ -1,6 +1,7 @@
 package com.notesagent.retrieval;
 
 import com.notesagent.chat.ConversationRepository;
+import com.notesagent.embedding.NoteDateRange;
 import com.notesagent.embedding.NoteEmbeddingRepository;
 import com.notesagent.embedding.NoteSearchService;
 import com.notesagent.tenant.TenantContext;
@@ -33,7 +34,6 @@ public class MaterialService {
      * 所以阈值取 0.45 —— 宁可少给材料，也不要把噪声喂给模型。
      */
     private static final double MIN_SIMILARITY = 0.45;
-    private static final int MAX_CHARS = 800;
 
     private final NoteSearchService search;
 
@@ -48,7 +48,12 @@ public class MaterialService {
         if (conversationId == null) {
             return List.of();
         }
-        return conversations.noteSource(TenantContext.require(), conversationId)
+        return fromConversation(TenantContext.require(), conversationId);
+    }
+
+    public List<Material> fromConversation(UUID owner, UUID conversationId) {
+        if (conversationId == null) return List.of();
+        return conversations.noteSource(owner, conversationId)
                 .filter(note -> hasText(note.excerpt()))
                 .map(note -> List.of(new Material(note.title(), note.excerpt(), 1, note.noteId())))
                 .orElseGet(List::of);
@@ -83,25 +88,32 @@ public class MaterialService {
         }
     }
 
-    public List<Material> indexedNotesForQuery(String query, int limit) {
-        return toMaterials(search.searchIndexed(query, limit));
+    public List<Material> indexedNotesForQuery(String query, int limit, NoteDateRange range) {
+        var hits = search.searchIndexed(query, limit, range);
+        if (query == null || query.isBlank()) return hits.stream().map(MaterialService::toMaterial).toList();
+        return toMaterials(hits);
+    }
+
+    public List<Material> personalNotes(NoteDateRange range, int limit) {
+        return search.personalByDate(range, limit).stream().map(MaterialService::toMaterial).toList();
     }
 
     private static List<Material> toMaterials(List<NoteEmbeddingRepository.Hit> hits) {
         return hits.stream()
                 .filter(h -> h.similarity() >= MIN_SIMILARITY)
                 .filter(h -> hasText(h.snippet()))
-                .map(h -> new Material(h.title(), truncate(h.snippet()), h.similarity(), h.noteId()))
+                .map(MaterialService::toMaterial)
                 .toList();
+    }
+
+    private static Material toMaterial(NoteEmbeddingRepository.Hit hit) {
+        return new Material(hit.title(), hit.snippet(), hit.similarity(), hit.noteId(),
+                hit.createdAt().toString(), hit.updatedAt().toString(), hit.truncated(), hit.summary());
     }
 
     /** 只给标题（前端展示"参考了哪些笔记"用）。 */
     public List<String> titles(List<Material> materials) {
         return materials.stream().map(Material::source).toList();
-    }
-
-    private static String truncate(String text) {
-        return text.length() <= MAX_CHARS ? text : text.substring(0, MAX_CHARS) + "…";
     }
 
     private static boolean hasText(String text) {

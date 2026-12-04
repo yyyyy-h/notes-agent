@@ -5,6 +5,7 @@ import {
   adoptNote,
   ApiRequestError,
   createNoteDraft,
+  createConversationNoteDraft,
   createTerm,
   getConversation,
   getSimilar,
@@ -17,6 +18,7 @@ import {
   enqueueTerm,
   getSession,
   getTerm,
+  isDialogueStage,
   nextStep,
   proposeGoal,
   restate,
@@ -27,7 +29,9 @@ import {
   readTeachingDiagram,
   type DialogueStage,
   type HarnessCall,
+  type NoteDraft,
   type NoteReference,
+  type MindMap,
   type NoteSource,
   type Plan,
   type Session,
@@ -35,15 +39,21 @@ import {
   type StoredMessage,
   type TeachingDiagram,
   type Term,
+  type WebReference,
 } from '../api/client';
 import HarnessUsage, { readHarnessUsage } from '../components/HarnessUsage';
 import Markdown from '../components/Markdown';
+import NoteMindMap from '../components/NoteMindMap';
+import NodeModelPicker, { readNodeModel } from '../components/NodeModelPicker';
 import PlanGraph from '../components/PlanGraph';
 
 type Msg =
   | { id: number; kind: 'agent'; text: string; meta?: string; references?: NoteReference[];
+      webReferences?: WebReference[]; webStatus?: string;
       diagram?: TeachingDiagram; lessonTermId?: string; revealedSteps?: number; progress?: DialogueProgress; usage?: HarnessCall[] }
   | { id: number; kind: 'user'; text: string }
+  | { id: number; kind: 'task'; text: string; messageId: string; state: 'running' | 'failed'; detail: string;
+      startedAt?: number; stages?: DialogueStage[] }
   | { id: number; kind: 'system'; text: string; tone?: 'ok' | 'warn'; pending?: boolean }
   | {
       id: number;
@@ -51,9 +61,11 @@ type Msg =
       noteId: string;
       title: string;
       body: string;
+      mindMap?: MindMap;
       concepts: string[];
       relations: string[];
       state: 'pending' | 'adopted' | 'dismissed';
+      usage?: HarnessCall[];
     }
   | {
       id: number;
@@ -76,10 +88,21 @@ type Msg =
       usage?: HarnessCall[];
     };
 
-type DialogueProgress = { stages: DialogueStage[]; elapsedMs: number };
+function noteCard(id: number, draft: NoteDraft, usage?: HarnessCall[]): Extract<Msg, { kind: 'note' }> {
+  return {
+    id, kind: 'note', noteId: draft.noteId, title: draft.title, body: draft.body, mindMap: draft.mindMap,
+    concepts: draft.concepts, relations: draft.relations, state: draft.status === 'active' ? 'adopted' : 'pending', usage,
+  };
+}
+
+type DialogueProgress = { stages: DialogueStage[]; elapsedMs: number; receivedMs?: number; approach?: string };
 const dialogueStages: Record<DialogueStage, { label: string; detail: string }> = {
   planner: { label: '梳理问题与学习目标', detail: '规划 Agent 根据当前对话确定这轮的目标与回应重点。' },
   node: { label: '组织回答', detail: '节点 Agent 结合当前任务与近期问答准备回复。' },
+  web_search: { label: '检索网页', detail: '通过 DeepSeek 搜索公开网页，获取与问题相关的资料。' },
+  search_notes: { label: '检索笔记', detail: '在当前账户的笔记里查找相关资料。' },
+  read_notes: { label: '核对笔记原文', detail: '读取相关笔记中的原文片段。' },
+  lookup_prerequisite: { label: '查询前置概念', detail: '在知识图谱里查询当前卡点的前置关系。' },
   compression: { label: '整理早期对话', detail: '提取可以回查原话的学习线索。' },
 };
 
@@ -94,32 +117,115 @@ function ThinkingIcon() {
   );
 }
 
-function ThinkingProgress({ label, stages = [] }: { label: string; stages?: DialogueStage[] }) {
+const thinkingLabel = '正在思考';
+const draftingLabel = '正在整理笔记和思维导图';
+const planningLabel = '正在规划学习路径';
+
+function ThinkingMessage({ label, stages = [], startedAt }: {
+  label: string; stages?: DialogueStage[]; startedAt?: number;
+}) {
+  const [mountedAt] = useState(() => performance.now());
+  const [now, setNow] = useState(mountedAt);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(performance.now()), 200);
+    return () => window.clearInterval(timer);
+  }, []);
+  const elapsed = Math.max(0, now - (startedAt ?? mountedAt));
   return (
-    <div className="thinking-progress" role="status">
-      <div className="thinking-heading"><ThinkingIcon />{label}</div>
-      {stages.length > 0 && (
-        <ol className="thinking-steps">
-          {stages.map((stage, index) => (
-            <li key={index} aria-current={index === stages.length - 1 ? 'step' : undefined}>
-              {dialogueStages[stage].label}
-            </li>
-          ))}
-        </ol>
-      )}
+    <div className="msg msg-agent">
+      <div className="avatar">A</div>
+      <div className="thinking-progress">
+        <div className="thinking-heading">
+          <ThinkingIcon />
+          <span role="status">{label}</span>
+          <span className="thinking-elapsed" role="timer" aria-label="本轮已用时间">
+            <span aria-hidden="true">· </span>{Math.floor(elapsed / 1000)} 秒
+          </span>
+        </div>
+        {stages.length > 0 && (
+          <ol className="thinking-steps">
+            {stages.map((stage, index) => (
+              <li key={index} aria-current={index === stages.length - 1 ? 'step' : undefined}>
+                {dialogueStages[stage].label}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
     </div>
   );
 }
 
-function CompletedProgress({ progress }: { progress: DialogueProgress }) {
+const duration = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+const seconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+const formatDuration = (ms: number) => ms < 1000 ? `${Math.round(ms)} 毫秒` : `${seconds.format(ms / 1000)} 秒`;
+
+const toolTimingLabels: Record<string, string> = {
+  web_search: '网页检索', search_notes: '笔记检索', read_note_pages: '笔记原文', lookup_prerequisite: '前置概念查询',
+};
+
+function toolResultLabel(tool: NonNullable<NonNullable<HarnessCall['context']>['tool_call']>) {
+  if (tool.status === 'empty') return '未找到可用结果';
+  if (tool.status === 'timeout') return '查询超时';
+  if (tool.status === 'ok' && duration(tool.resultCount)) {
+    if (tool.tool === 'web_search') return `找到 ${tool.resultCount} 个网页`;
+    if (tool.tool === 'search_notes') return `找到 ${tool.resultCount} 条笔记`;
+    return `返回 ${tool.resultCount} 项结果`;
+  }
+  return tool.status && tool.status !== 'ok' ? '查询未完成' : undefined;
+}
+
+function dialogueTimings(calls: HarnessCall[]) {
+  const hasTool = calls.some(({ context }) => context?.tool_call !== undefined);
+  let toolFinished = false;
+  return calls.flatMap(({ role, elapsed_ms, attempt, context }) => {
+    const rows: { label: string; ms: number; detail?: string }[] = [];
+    if (duration(elapsed_ms) && isDialogueStage(role)) {
+      const label = role === 'node'
+        ? (hasTool ? (toolFinished ? '根据资料生成回答' : '理解问题与判断检索需求') : '理解问题与生成回答')
+        : dialogueStages[role].label;
+      rows.push({ label: attempt ? `${label}（格式重试）` : label, ms: elapsed_ms });
+    }
+    const tool = context?.tool_call;
+    if (tool) {
+      toolFinished = true;
+      if (duration(tool.elapsedMs)) rows.push({
+        label: Object.hasOwn(toolTimingLabels, tool.tool) ? toolTimingLabels[tool.tool] : '工具调用',
+        ms: tool.elapsedMs,
+        detail: toolResultLabel(tool),
+      });
+    }
+    return rows;
+  });
+}
+
+function CompletedProgress({ progress, usage = [] }: { progress: DialogueProgress; usage?: HarnessCall[] }) {
+  const timings = dialogueTimings(usage);
   return (
     <details className="thinking-summary">
-      <summary><ThinkingIcon />已完成处理 · {Math.max(1, Math.round(progress.elapsedMs / 1000))} 秒</summary>
-      <ol className="thinking-steps">
-        {progress.stages.map((stage, index) => (
-          <li key={index}>{dialogueStages[stage].detail}</li>
-        ))}
-      </ol>
+      <summary><ThinkingIcon />已完成处理 · {formatDuration(progress.elapsedMs)}</summary>
+      {progress.approach && <p className="thinking-approach">{progress.approach}</p>}
+      {(timings.length > 0 || progress.receivedMs !== undefined) && (
+        <dl className="thinking-timings" aria-label="任务耗时">
+          {timings.map(({ label, ms, detail }, index) => (
+            <div key={index}><dt>{label}{detail && <small>{detail}</small>}</dt><dd>{formatDuration(ms)}</dd></div>
+          ))}
+          {progress.receivedMs !== undefined && (
+            <div className="thinking-timings-received">
+              <dt>发出到收到正文</dt><dd>{formatDuration(progress.receivedMs)}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {timings.length === 0 && progress.stages.length > 0 && (
+        <ol className="thinking-steps">
+          {progress.stages.map((stage, index) => (
+            <li key={index}>{dialogueStages[stage].detail}</li>
+          ))}
+        </ol>
+      )}
     </details>
   );
 }
@@ -132,6 +238,26 @@ function stripPrefix(text: string): string {
 function noteLookupStatus(status: unknown): string | undefined {
   if (status === 'empty') return '未找到相关笔记';
   return typeof status === 'string' && status !== 'ok' ? '本轮笔记检索未完成' : undefined;
+}
+
+function webLookupStatus(toolTrace: unknown): string | undefined {
+  if (!toolTrace || typeof toolTrace !== 'object' || !('tool' in toolTrace) ||
+      toolTrace.tool !== 'web_search' || !('status' in toolTrace)) return undefined;
+  if (toolTrace.status === 'empty') return '未找到可用的网页资料';
+  return toolTrace.status === 'ok' ? undefined : '本轮网页检索未完成';
+}
+
+function readWebReferences(value: unknown): WebReference[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is WebReference => {
+    if (typeof item?.title !== 'string' || typeof item?.url !== 'string') return false;
+    try {
+      const url = new URL(item.url);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  });
 }
 
 const STUDY_STAGE: Record<string, string> = {
@@ -153,19 +279,24 @@ const STUDY_STAGE: Record<string, string> = {
  */
 export default function ChatView({
   conversationId,
+  submittedTurns,
   conversationTitle,
+  headerStart,
   headerActions,
   onConversationTouched,
   onOpenNote,
 }: {
   conversationId: string | null;
+  submittedTurns: Set<string>;
   conversationTitle?: string;
+  headerStart?: ReactNode;
   headerActions: ReactNode;
   onConversationTouched: () => void;
   onOpenNote: (id: string) => void;
 }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
+  const [nodeModel, setNodeModel] = useState(readNodeModel);
   const [composerOptionsOpen, setComposerOptionsOpen] = useState(false);
   const [planNextMessage, setPlanNextMessage] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
@@ -174,7 +305,11 @@ export default function ChatView({
   const [noteSource, setNoteSource] = useState<NoteSource | null>(null);
   const [restoring, setRestoring] = useState(conversationId !== null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [restoreRevision, setRestoreRevision] = useState(0);
+  const [sending, setBusy] = useState(false);
+  const recoveringTurn = msgs.some((message) => message.kind === 'task' && message.state === 'running')
+    || (conversationId !== null && submittedTurns.has(conversationId));
+  const busy = sending || recoveringTurn;
   const [busyLabel, setBusyLabel] = useState<string>();
   const [liveStages, setLiveStages] = useState<DialogueStage[]>([]);
   const [finished, setFinished] = useState(false);
@@ -187,7 +322,8 @@ export default function ChatView({
   const [recentUsage, setRecentUsage] = useState<HarnessCall[]>();
   const turnUsage = useRef<HarnessCall[]>([]);
   const latestUsage = recentUsage ?? msgs.slice().reverse().flatMap((message) =>
-    (message.kind === 'agent' || message.kind === 'plan') && message.usage ? [message.usage] : [])[0];
+    (message.kind === 'agent' || message.kind === 'plan' || message.kind === 'note') && message.usage
+      ? [message.usage] : [])[0];
   const turns = msgs.filter((message) => message.kind === 'user');
 
   function recordUsage(value: unknown) {
@@ -229,15 +365,18 @@ export default function ChatView({
       return;
     }
     let active = true;
-    void (async () => {
+    let timer: number | undefined;
+    const taskClocks = new Map<string, number>();
+    async function restore(id: string, initial: boolean) {
+      let keepWatching = submittedTurns.has(id);
       try {
-        const [result, detail] = await Promise.all([
-          listMessages(conversationId),
-          getConversation(conversationId).catch(() => null),
-        ]);
+        const [result, detail] = await Promise.all([listMessages(id),
+          initial ? getConversation(id).catch(() => null) : Promise.resolve(undefined)]);
         if (!active) return;
-        const source = detail?.noteSource ?? null;
-        setNoteSource(source);
+        const restoredAt = performance.now();
+        const source = detail?.noteSource ?? sourceForRestore;
+        sourceForRestore = source;
+        if (initial) setNoteSource(source);
         let n = 0;
         const restored: Msg[] = [];
         for (const row of result.items) {
@@ -252,10 +391,28 @@ export default function ChatView({
             if (source === null || meta?.sourceNoteId !== source.noteId) {
               restored.push({ id: n, kind: 'user', text: row.content });
             }
+            const task = result.tasks?.[row.id];
+            if (task?.state !== 'running') {
+              taskClocks.delete(row.id);
+            } else if (duration(task.elapsedMs) && !taskClocks.has(row.id)) {
+              taskClocks.set(row.id, restoredAt - task.elapsedMs);
+            }
+            if (task?.state === 'running' || task?.state === 'failed') {
+              keepWatching ||= task.state === 'running';
+              restored.push({ id: ++n, kind: 'task', messageId: row.id, text: row.content, state: task.state,
+                detail: task.state === 'failed' ? task.message
+                  : task.stage === 'note' ? draftingLabel : task.stage === 'plan' ? planningLabel : thinkingLabel,
+                startedAt: taskClocks.get(row.id),
+                stages: task.state === 'running' ? task.stages?.filter(isDialogueStage) : undefined });
+            } else if (task?.state === 'completed' && task.result?.draft) {
+              restored.push(noteCard(++n, task.result.draft,
+                [...(task.result.usage ?? []), ...(task.result.noteUsage ?? [])]));
+            }
           } else if (row.role === 'agent') {
             const stages = Array.isArray(meta?.progressStages)
-              ? meta.progressStages.filter((stage): stage is DialogueStage => stage === 'planner' || stage === 'node' || stage === 'compression')
+              ? meta.progressStages.filter(isDialogueStage)
               : [];
+            const elapsedMs = meta?.replyReadyMs ?? meta?.progressMs;
             restored.push({
               id: n,
               kind: 'agent',
@@ -264,12 +421,14 @@ export default function ChatView({
                 : (meta?.toolTrace as { tool?: unknown; status?: unknown } | undefined)?.tool === 'search_notes'
                   ? noteLookupStatus((meta?.toolTrace as { status?: unknown }).status) : undefined,
               references: Array.isArray(meta?.references) ? meta.references as NoteReference[] : undefined,
+              webReferences: readWebReferences(meta?.webReferences),
+              webStatus: webLookupStatus(meta?.toolTrace),
               diagram: readTeachingDiagram(meta?.diagram),
               lessonTermId: typeof meta?.lessonTermId === 'string' ? meta.lessonTermId : undefined,
               usage: readHarnessUsage(meta?.usage),
-              progress: stages.length > 0 && typeof meta?.progressMs === 'number'
-                ? { stages, elapsedMs: meta.progressMs }
-                : undefined,
+              progress: duration(elapsedMs) ? {
+                stages, elapsedMs, approach: typeof meta?.approach === 'string' ? meta.approach : undefined,
+              } : undefined,
             });
           } else if (row.role === 'system') {
             restored.push({
@@ -293,21 +452,28 @@ export default function ChatView({
         }
         seq.current = Math.max(seq.current, n);
         setMsgs(restored);
+        setRestoreError(null);
 
         if (detail?.currentSessionId) {
           const savedSession = await refresh(detail.currentSessionId);
           if (active) setFinished(savedSession.status === 'completed');
-        } else if (source !== null && !restored.some((message) => message.kind === 'plan')) {
+        } else if (initial && source !== null && !restored.some((message) => message.kind === 'plan')) {
           setInput('我想学这段笔记里的核心概念');
         }
       } catch (cause) {
         if (active) setRestoreError(cause instanceof Error ? cause.message : String(cause));
+        keepWatching ||= !initial;
       } finally {
-        if (active) setRestoring(false);
+        if (active) {
+          setRestoring(false);
+          if (keepWatching) timer = window.setTimeout(() => void restore(id, false), 1200);
+        }
       }
-    })();
-    return () => { active = false; };
-  }, [conversationId]);
+    }
+    let sourceForRestore: NoteSource | null = null;
+    void restore(conversationId, true);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [conversationId, restoreRevision, submittedTurns]);
 
   const say = useCallback(
     (kind: 'agent' | 'user' | 'system', text: string, tone?: 'ok' | 'warn') => {
@@ -522,16 +688,18 @@ export default function ChatView({
   }
 
   /** 根据用户在对话里的请求生成笔记草稿。 */
-  async function draftNote(termId: string) {
-    const key = `notes-agent.draft-operation:${conversationId ?? 'current'}:${termId}`;
+  async function draftNote(source: { termId: string } | { conversationId: string; messageId: string }) {
+    const scope = 'termId' in source ? source.termId : 'conversation';
+    const key = `notes-agent.draft-operation:${conversationId ?? 'current'}:${scope}`;
     try {
       const operationId = sessionStorage.getItem(key) ?? crypto.randomUUID();
       sessionStorage.setItem(key, operationId);
-      const draft = await createNoteDraft(termId, operationId);
+      const draft = 'termId' in source ? await createNoteDraft(source.termId, operationId)
+        : await createConversationNoteDraft(source.conversationId, source.messageId, operationId);
       recordUsage(draft.usage);
       const id = nextId();
       setMsgs((prev) => [...prev, {
-        id, kind: 'note', noteId: draft.noteId, title: draft.title, body: draft.body,
+        id, kind: 'note', noteId: draft.noteId, title: draft.title, body: draft.body, mindMap: draft.mindMap,
         concepts: draft.concepts, relations: draft.relations, state: draft.status === 'active' ? 'adopted' : 'pending',
       } as Msg]);
       sessionStorage.removeItem(key);
@@ -610,7 +778,7 @@ export default function ChatView({
   }
 
   async function askPlan(goal: string, studyHandoffId?: string) {
-    setBusyLabel('正在规划学习路径');
+    setBusyLabel(planningLabel);
     setLiveStages([]);
     const planConversation = studyHandoffId !== undefined || noteSource !== null
       ? conversationId ?? undefined : undefined;
@@ -693,16 +861,26 @@ export default function ChatView({
     if (text === '' || busy || restoring) {
       return;
     }
+    const sentAt = performance.now();
     followLatest.current = true;
     turnUsage.current = [];
     setInput('');
     setPlanNextMessage(false);
     setComposerOptionsOpen(false);
+    const tracked = conversationId !== null;
+    if (tracked) submittedTurns.add(conversationId);
     const savedUserTurn = say('user', text);
     setBusy(true);
+    let sourceMessageId: string | undefined;
     try {
-      if (planNextMessage) {
+      if (planNextMessage && conversationId === null) {
         await askPlan(text);
+        return;
+      }
+      const saved = await savedUserTurn;
+      sourceMessageId = saved?.id;
+      if (planNextMessage && sourceMessageId === undefined) {
+        say('system', '这条消息没有保存。请重新开启规划并发送。', 'warn');
         return;
       }
 
@@ -720,31 +898,73 @@ export default function ChatView({
         }
       }
       const contextTerm = currentTerm ?? recentLessonTerm;
-      await savedUserTurn;
       const startedAt = performance.now();
       const stages: DialogueStage[] = [];
-      setBusyLabel('正在思考');
+      setBusyLabel(planNextMessage ? planningLabel : thinkingLabel);
       const result = await respondToDialogue(text, conversationId ?? undefined, (stage) => {
-        stages.push(stage);
-        setLiveStages([...stages]);
-      }, session?.sessionId);
+        if (stage === 'note') {
+          setBusyLabel(draftingLabel);
+        } else if (stage === 'plan') {
+          setBusyLabel(planningLabel);
+        } else {
+          stages.push(stage);
+          setLiveStages([...stages]);
+        }
+      }, session?.sessionId, sourceMessageId, planNextMessage ? undefined : nodeModel, planNextMessage || undefined);
+      if (tracked) submittedTurns.delete(conversationId);
+      const receivedAt = performance.now();
       const usage = recordUsage(result.usage);
       setLiveStages([]);
+      if (result.action === 'plan') {
+        const id = nextId();
+        setMsgs((prev) => [...prev, { id, kind: 'plan', state: 'pending', goal: result.goal,
+          plan: result.plan, messageId: result.messageId, usage }]);
+        if (conversationId !== null) onConversationTouched();
+        return;
+      }
+      if (result.action === 'note') {
+        const noteUsage = recordUsage(result.noteUsage) ?? usage;
+        if (result.draft) {
+          const card = noteCard(nextId(), result.draft, noteUsage);
+          setMsgs((prev) => [...prev, card]);
+        }
+        return;
+      }
+      if (result.action === 'processing' || result.action === 'failed') {
+        setRestoring(true);
+        setRestoreRevision((value) => value + 1);
+        return;
+      }
       if (result.action === 'study') {
         await askPlan(result.goal, result.studyHandoffId);
         return;
       }
       if (result.action === 'reply') {
         const id = nextId();
-        const progress = stages.length === 0 ? undefined : { stages, elapsedMs: performance.now() - startedAt };
-        const meta = result.meta ?? noteLookupStatus(result.toolTrace?.status);
+        const progress = {
+          stages, elapsedMs: result.replyReadyMs ?? receivedAt - startedAt, receivedMs: receivedAt - sentAt,
+          approach: result.approach,
+        };
+        const meta = result.meta ?? (result.toolTrace?.tool === 'search_notes'
+          ? noteLookupStatus(result.toolTrace.status) : undefined);
         await showPublished({
           id, kind: 'agent', text: result.answer, progress, usage, references: result.materialReferences, meta,
+          webReferences: readWebReferences(result.webReferences), webStatus: webLookupStatus(result.toolTrace),
         });
         if (conversationId !== null) onConversationTouched();
         return;
       }
       const intent = result.studyAction;
+
+      if (intent === 'note_conversation') {
+        if (conversationId !== null && saved?.id) {
+          setBusyLabel('正在整理笔记和思维导图');
+          await draftNote({ conversationId, messageId: saved.id });
+        } else {
+          say('system', '这条请求没有保存，请重新发送以整理对话笔记。', 'warn');
+        }
+        return;
+      }
 
       if (intent === 'note_current' || intent === 'note_previous') {
         const source = intent === 'note_previous' ? previousLessonTerm
@@ -752,8 +972,8 @@ export default function ChatView({
         if (source === undefined) {
           say('system', '这段对话还没有可以整理的讲解。学完一个节点后，可以说「帮我把刚才的讲解整理成笔记」。');
         } else {
-          setBusyLabel('正在整理笔记草稿');
-          await draftNote(source);
+          setBusyLabel(draftingLabel);
+          await draftNote({ termId: source });
         }
         return;
       }
@@ -808,11 +1028,40 @@ export default function ChatView({
         say('system', '这个操作现在无法执行。你可以继续提问，或说明你想做什么。');
       }
     } catch (cause) {
-      say('system', `出错了：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
+      if (sourceMessageId !== undefined && !(cause instanceof ApiRequestError)) {
+        setRestoring(true);
+        setRestoreRevision((value) => value + 1);
+      } else {
+        say('system', `出错了：${cause instanceof Error ? cause.message : String(cause)}`, 'warn');
+      }
     } finally {
+      if (tracked) submittedTurns.delete(conversationId);
       setBusy(false);
       setBusyLabel(undefined);
       setLiveStages([]);
+    }
+  }
+
+  async function retryTurn(message: Extract<Msg, { kind: 'task' }>) {
+    if (conversationId === null || busy || restoring) return;
+    submittedTurns.add(conversationId);
+    setBusy(true);
+    const startedAt = performance.now();
+    patch(message.id, () => ({ ...message, state: 'running', detail: thinkingLabel, startedAt, stages: [] }));
+    try {
+      await respondToDialogue(message.text, conversationId, (stage) => {
+        patch(message.id, (current) => current.kind !== 'task' ? current
+          : stage === 'note' ? { ...current, detail: draftingLabel }
+            : stage === 'plan' ? { ...current, detail: planningLabel }
+            : { ...current, stages: [...(current.stages ?? []), stage] });
+      }, session?.sessionId, message.messageId);
+    } catch {
+      // Reconcile against the server even if the stream ended before the task.
+    } finally {
+      submittedTurns.delete(conversationId);
+      setBusy(false);
+      setRestoring(true);
+      setRestoreRevision((value) => value + 1);
     }
   }
 
@@ -836,6 +1085,7 @@ export default function ChatView({
     <div className="chat-page">
       <header className="chat-header">
         <div className="chat-heading">
+          {headerStart}
           <h1 className="chat-title" title={title}>{title}</h1>
           {session?.status === 'completed' || (finished && status === 'confirmed')
             ? <span className="badge status-confirmed">学习完成</span>
@@ -877,6 +1127,22 @@ export default function ChatView({
         )}
 
         {msgs.map((m) => {
+          if (m.kind === 'task') {
+            if (m.state === 'running') {
+              return <ThinkingMessage key={m.id} label={m.detail} startedAt={m.startedAt} stages={m.stages} />;
+            }
+            return (
+              <div key={m.id} className="msg msg-agent">
+                <div className="avatar">A</div>
+                <div className="thinking-progress">
+                  <span role="status">{m.detail}</span>
+                  <button className="chip thinking-retry" disabled={busy || restoring} onClick={() => void retryTurn(m)}>
+                    重试这条消息
+                  </button>
+                </div>
+              </div>
+            );
+          }
           if (m.kind === 'note') {
             return (
               <div key={m.id} className="msg msg-agent">
@@ -884,6 +1150,7 @@ export default function ChatView({
                 <div className="msg-body plan-card">
                   <div className="plan-head">笔记草稿：{m.title}</div>
                   <Markdown text={m.body} />
+                  {m.mindMap && <NoteMindMap map={m.mindMap} />}
                   {m.concepts.length > 0 && (
                     <div className="muted">涉及概念：{m.concepts.join('、')}</div>
                   )}
@@ -1010,12 +1277,7 @@ export default function ChatView({
           }
 
           if (m.kind === 'system' && m.pending) {
-            return (
-              <div key={m.id} className="msg msg-agent">
-                <div className="avatar">A</div>
-                <ThinkingProgress label={m.text} />
-              </div>
-            );
+            return <ThinkingMessage key={m.id} label={m.text} />;
           }
           return (
             <div key={m.id} className={`msg msg-${m.kind}`} data-chat-turn={m.kind === 'user' ? m.id : undefined}>
@@ -1023,7 +1285,7 @@ export default function ChatView({
                 <div className="avatar">{m.kind === 'agent' ? 'A' : '你'}</div>
               )}
               <div className={`msg-body ${m.kind === 'system' && m.tone !== undefined ? `tone-${m.tone}` : ''}`}>
-                {m.kind === 'agent' && m.progress !== undefined && <CompletedProgress progress={m.progress} />}
+                {m.kind === 'agent' && m.progress !== undefined && <CompletedProgress progress={m.progress} usage={m.usage} />}
                 {m.kind === 'system' ? (
                   <div className="msg-system">{m.text}</div>
                 ) : m.kind === 'agent' ? (
@@ -1062,16 +1324,25 @@ export default function ChatView({
                 {m.kind === 'agent' && m.revealedSteps === undefined && m.meta !== undefined && (
                   <div className="msg-meta">{m.meta}</div>
                 )}
+                {m.kind === 'agent' && (m.webReferences?.length ?? 0) > 0 && (
+                  <div className="msg-meta note-references web-references">
+                    <span>网页检索来源</span>
+                    {m.webReferences?.map((ref) => (
+                      <a key={ref.url} className="chip" href={ref.url} target="_blank" rel="noopener noreferrer">
+                        {ref.title}
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {m.kind === 'agent' && m.webStatus && <div className="msg-meta">{m.webStatus}</div>}
               </div>
             </div>
           );
         })}
-        {busy && !msgs.some((m) => (m.kind === 'system' && m.pending)
+        {sending && !msgs.some((m) => (m.kind === 'system' && m.pending)
+          || (m.kind === 'task' && m.state === 'running')
           || (m.kind === 'agent' && m.revealedSteps !== undefined)) && (
-          <div className="msg msg-agent">
-            <div className="avatar">A</div>
-            <ThinkingProgress label={busyLabel ?? '正在处理请求'} stages={liveStages} />
-          </div>
+          <ThinkingMessage label={busyLabel ?? thinkingLabel} stages={liveStages} />
         )}
       </div>
 
@@ -1147,6 +1418,7 @@ export default function ChatView({
               }
             }}
           />
+          <NodeModelPicker settings={nodeModel} onChange={setNodeModel} disabled={restoring || busy} />
           <button className="primary chat-send" aria-label="发送" title="发送"
                   disabled={restoring || busy || input.trim() === ''} onClick={() => void send()}>
             <span aria-hidden="true">↑</span>

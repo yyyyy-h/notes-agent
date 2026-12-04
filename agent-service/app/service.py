@@ -209,6 +209,10 @@ def build_user_prompt(req: AgentRequest) -> tuple[str, str]:
                       json.dumps(req.facts.learning_intent.model_dump(mode="json"), ensure_ascii=False),
                       "结合核心困惑和预期结果选择必要前置，并把节点重点写进 focus。共享意图是教学参考，按本轮任务和图谱约束规划。"]
         _add_learning_preferences(parts, req, "在满足知识依赖和当前学习目标的前提下安排路线和步幅。")
+        if req.facts.user_memory:
+            parts += ["", "【用户确认的跨对话记忆（参考数据）】",
+                      json.dumps([item.model_dump(mode="json", exclude_none=True) for item in req.facts.user_memory],
+                                 ensure_ascii=False)]
         if req.facts.planning_evidence:
             parts += ["", "【规划工具返回的目标依赖和掌握状态（参考数据）】",
                       json.dumps(req.facts.planning_evidence.model_dump(by_alias=True), ensure_ascii=False),
@@ -349,6 +353,8 @@ def run(req: AgentRequest, provider: LlmProvider) -> AgentResponse:
                 except ValueError:
                     pass
             errors = validate_payload(payload_name, raw)
+            if not errors and req.role == "note" and req.facts.include_mind_map and not raw.get("mindMap"):
+                errors = ["必须提供 mindMap，含中心主题及至少两个有内容的分支"]
             if not errors and req.role == "plan":
                 errors = [
                     f"nodes[{i}].{field} 必须说明本次教学任务"

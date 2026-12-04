@@ -10,6 +10,7 @@ import {
   moveNote,
   renameNotebook,
   searchNotes,
+  setPersonalNote,
   updateNote,
   uploadNoteImage,
   type Notebook,
@@ -18,6 +19,7 @@ import {
 } from '../api/client';
 import RichEditor from '../components/RichEditor';
 import { toEditorHtml } from '../lib/markdownToHtml';
+import NoteMindMap from '../components/NoteMindMap';
 
 const noteDateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' });
 const noteTimeFormat = new Intl.DateTimeFormat('zh-CN', { timeStyle: 'short', hourCycle: 'h23' });
@@ -89,10 +91,26 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
     bodyFormat: 'markdown' | 'html';
     notebookId: string | null;
     timestamp: string;
+    mindMap?: NoteItem['mindMap'];
   } | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [pendingUploads, setPendingUploads] = useState(0);
+  const [savingPersonalAccess, setSavingPersonalAccess] = useState(false);
+
+  async function changePersonalAccess(id: string, value: string) {
+    const enabled = value === 'inherit' ? null : value === 'allow';
+    setSavingPersonalAccess(true);
+    try {
+      await setPersonalNote(id, enabled);
+      setNotes((current) => current.map((note) => note.id === id ? { ...note, personalContext: enabled } : note));
+      setOpenedNote((note) => note?.id === id ? { ...note, personalContext: enabled } : note);
+    } catch {
+      setError('暂时无法保存笔记的 Agent 上下文授权。');
+    } finally {
+      setSavingPersonalAccess(false);
+    }
+  }
   const uploading = pendingUploads > 0;
   const showContent = selectedId !== null || editing !== null;
   const fullscreenEditing = editing !== null && fullscreen;
@@ -259,6 +277,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
       bodyFormat: 'html',
       notebookId: note.notebookId ?? null,
       timestamp: note.createdAt || note.updatedAt,
+      mindMap: note.mindMap,
     });
   }
 
@@ -534,6 +553,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
               <RichEditor
                 key={editing.id ?? 'new'}
                 value={editing.body}
+                beforeContent={editing.mindMap && <NoteMindMap map={editing.mindMap} />}
                 onChange={(body) => setEditing((draft) => draft === null ? null : { ...draft, body })}
                 toolbarActions={(
                   <>
@@ -587,6 +607,15 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
                       </option>
                     ))}
                   </select>}
+                  {selected.status === 'active' && (
+                    <select className="note-move" aria-label="作为 Agent 上下文" disabled={savingPersonalAccess}
+                            value={selected.personalContext == null ? 'inherit' : selected.personalContext ? 'allow' : 'deny'}
+                            onChange={(event) => void changePersonalAccess(selected.id, event.target.value)}>
+                      <option value="inherit">Agent 上下文 · 跟随笔记本</option>
+                      <option value="allow">Agent 上下文 · 允许</option>
+                      <option value="deny">Agent 上下文 · 不使用</option>
+                    </select>
+                  )}
                   <button className={selectedText === '' ? 'ghost' : 'primary'}
                           disabled={selectedText === '' || startingStudy}
                           onMouseDown={(event) => event.preventDefault()}
@@ -611,6 +640,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
               )}
               <div ref={readingPane} className="note-reading-pane">
                 <RichEditor
+                  beforeContent={selected.mindMap && <NoteMindMap map={selected.mindMap} />}
                   value={
                     selected.bodyFormat === 'html'
                       ? selected.body

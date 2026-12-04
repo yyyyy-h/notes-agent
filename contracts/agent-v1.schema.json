@@ -203,6 +203,20 @@
           "additionalProperties": false
         },
         "learning_intent": { "$ref": "#/$defs/learning_intent" },
+        "user_memory": {
+          "type": "array", "maxItems": 40,
+          "items": {
+            "type": "object", "required": ["kind", "content", "observedOn"],
+            "properties": {
+              "kind": { "enum": ["preference", "constraint", "interest", "tendency"] },
+              "content": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "observedOn": { "type": "string" },
+              "noteId": { "type": ["string", "null"], "format": "uuid" },
+              "noteTitle": { "type": ["string", "null"] }
+            },
+            "additionalProperties": false
+          }
+        },
         "learning_preferences": {
           "type": "object",
           "properties": {
@@ -296,6 +310,9 @@
         "explanation": {
           "type": "string",
           "maxLength": 6000
+        },
+        "include_mind_map": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -778,6 +795,33 @@
           "type": "string",
           "minLength": 20,
           "maxLength": 8000
+        },
+        "mindMap": {
+          "type": ["object", "null"],
+          "required": ["topic", "branches"],
+          "properties": {
+            "topic": { "type": "string", "minLength": 1, "maxLength": 72, "pattern": "\\S" },
+            "branches": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "required": ["label", "items"],
+                "properties": {
+                  "label": { "type": "string", "minLength": 1, "maxLength": 48, "pattern": "\\S" },
+                  "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 90, "pattern": "\\S" }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
         },
         "concepts": {
           "type": "array",

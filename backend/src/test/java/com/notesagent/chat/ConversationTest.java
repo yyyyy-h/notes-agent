@@ -66,6 +66,206 @@ class ConversationTest {
     private com.notesagent.study.StudyDataAccess studyData;
     @Autowired
     private com.notesagent.ask.AskService studyAnswers;
+    @Autowired
+    private UserMemory userMemory;
+
+    @Autowired
+    private com.notesagent.notes.NoteRepository notes;
+    @Autowired
+    private com.notesagent.study.StepRepository steps;
+    @Autowired
+    private com.notesagent.notes.NoteDraftOperations draftOperations;
+    @Autowired
+    private com.notesagent.goal.GoalService goals;
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void planningContinuesWithoutAViewerAndPersistsOneRestorableCard(boolean manual) throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        String auth = "Bearer " + token;
+        UUID conversation = UUID.fromString(createConversation(token));
+        UUID message = UUID.randomUUID();
+        UUID handoff = manual ? null : UUID.randomUUID();
+        String goal = "可见性";
+        conversations.appendMessage(owner, conversation, message, "you", manual ? goal : "我想系统学习可见性", null);
+        var gateway = org.mockito.Mockito.mock(DialogueService.class);
+        var planner = org.mockito.Mockito.mock(com.notesagent.goal.GoalService.class);
+        if (!manual) {
+            org.mockito.Mockito.when(gateway.respondToMessage(org.mockito.ArgumentMatchers.eq(owner),
+                    org.mockito.ArgumentMatchers.eq(conversation), org.mockito.ArgumentMatchers.isNull(),
+                    org.mockito.ArgumentMatchers.eq(message), org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.eq("UTC"), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any())).thenReturn(java.util.Map.of(
+                            "action", "study", "goal", goal, "studyHandoffId", handoff.toString()));
+        }
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        org.mockito.Mockito.when(planner.proposeForOwner(owner, goal, conversation, handoff)).thenAnswer(call -> {
+            entered.countDown();
+            assertThat(release.await(8, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var node = new com.notesagent.goal.PlanPort.Node(goal, "unknown", "目标", "", "");
+            return new com.notesagent.goal.PlanPort.Plan(goal, java.util.List.of(node), java.util.List.of(),
+                    java.util.List.of(goal), "合成规划");
+        });
+        var service = new DialogueTurns(tenantJdbc, gateway, null, objectMapper, planner, conversations);
+        String history = "/api/conversations/" + conversation + "/messages";
+        String task = "$.tasks['" + message + "']";
+        com.notesagent.tenant.TenantContext.set(owner);
+        try {
+            service.stream(conversation, message, null, "UTC", null, manual);
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            mvc.perform(get(history).header("Authorization", auth)).andExpect(status().isOk())
+                    .andExpect(jsonPath(task + ".stage").value("plan"));
+            com.notesagent.tenant.TenantContext.set(owner);
+            service.stream(conversation, message, null, "UTC", null, manual);
+            release.countDown();
+            JsonNode loaded = objectMapper.createObjectNode();
+            for (int i = 0; i < 50; i++) {
+                loaded = objectMapper.readTree(mvc.perform(get(history).header("Authorization", auth))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+                if ("completed".equals(loaded.path("tasks").path(message.toString()).path("state").asText())) break;
+                Thread.sleep(50);
+            }
+            assertThat(loaded.path("items")).hasSize(2);
+            var card = objectMapper.readTree(loaded.path("items").get(1).path("meta").asText());
+            assertThat(card.path("state").asText()).isEqualTo("pending");
+            assertThat(card.path("restorable").asBoolean()).isTrue();
+            assertThat(card.path("sourceMessageId").asText()).isEqualTo(message.toString());
+            if (!manual) {
+                assertThat(card.at("/plan/studyHandoffId").asText()).isEqualTo(handoff.toString());
+            } else {
+                org.mockito.Mockito.verifyNoInteractions(gateway);
+            }
+            com.notesagent.tenant.TenantContext.set(owner);
+            service.stream(conversation, message, null, "UTC", null, manual);
+            org.mockito.Mockito.verify(planner).proposeForOwner(owner, goal, conversation, handoff);
+        } finally {
+            release.countDown();
+            com.notesagent.tenant.TenantContext.clear();
+        }
+    }
+
+    @Test
+    void memoryCandidatesNeedIndependentEvidenceAndConfirmation() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        UUID conversation = UUID.fromString(createConversation(token));
+        var first = UUID.randomUUID();
+        var second = UUID.randomUUID();
+        var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        String text = "我喜欢做木工";
+        var signal = objectMapper.createObjectNode().put("kind", "interest").put("content", "喜欢做木工")
+                .put("evidence", text);
+        conversations.appendMessage(owner, conversation, first, "you", text, null);
+        userMemory.recordSignal(owner, first, text, today, signal);
+        userMemory.recordSignal(owner, first, text, today, signal);
+        assertThat((java.util.List<?>) userMemory.settings(owner).get("entries")).isEmpty();
+        String next = "最近做木工很开心";
+        conversations.appendMessage(owner, conversation, second, "you", next, null);
+        userMemory.recordSignal(owner, second, next, today, signal.put("evidence", next));
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+        MvcResult listed = mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.entries[0].state").value("candidate")).andReturn();
+        UUID id = UUID.fromString(objectMapper.readTree(listed.getResponse().getContentAsByteArray())
+                .at("/entries/0/id").asText());
+        userMemory.save(owner, id, "interest", "喜欢做木工", today, null);
+        assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly("喜欢做木工");
+        userMemory.remove(owner, id);
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+    }
+
+    @Test
+    void detachedNoteTurnIsRestoredAndReplayingTheOriginalMessageDoesNotGenerateAgain() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        UUID conversation = UUID.fromString(createConversation(token));
+        UUID message = UUID.randomUUID();
+        conversations.appendMessage(owner, conversation, UUID.randomUUID(), "agent", "Trace 关联多个步骤。", null);
+        conversations.appendMessage(owner, conversation, message, "you", "整理成笔记", null);
+
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var drafts = new java.util.concurrent.atomic.AtomicInteger();
+        var port = new com.notesagent.notes.NotePort() {
+            public boolean enabled() { return true; }
+            public Draft generate(String title, String content, java.util.List<String> anchors) {
+                drafts.incrementAndGet();
+                entered.countDown();
+                try {
+                    if (!release.await(10, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(error);
+                }
+                assertThat(content).contains("Trace 关联多个步骤。").doesNotContain("整理成笔记");
+                var map = objectMapper.createObjectNode().put("topic", "Trace 排查");
+                return new Draft("Trace 草稿", "合成笔记", java.util.List.of(), java.util.List.of(), "test",
+                        "test", null, null, map);
+            }
+        };
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/teaching/dialogue/stream", exchange -> {
+            try (exchange) {
+                JsonNode request = objectMapper.readTree(exchange.getRequestBody());
+                if (!message.toString().equals(request.path("sourceMessageId").asText())
+                        || !"deepseek-v4-pro".equals(request.at("/nodeModel/model").asText())
+                        || request.at("/nodeModel/thinking").asBoolean(true)
+                        || request.at("/nodeModel/temperature").asDouble() != 0.7) {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
+                byte[] reply = """
+                        {"stage":"planner"}
+                        {"stage":"node"}
+                        {"result":{"action":"workflow","studyAction":"note_conversation","usage":[]}}
+                        """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, reply.length);
+                exchange.getResponseBody().write(reply);
+            }
+        });
+        server.start();
+        var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
+                studySessions, studyAnswers, userMemory, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+        var service = new DialogueTurns(tenantJdbc, gateway,
+                new com.notesagent.notes.NoteDraftService(port, notes, terms, steps, draftOperations, conversations),
+                objectMapper, goals, conversations);
+        String history = "/api/conversations/" + conversation + "/messages";
+        String task = "$.tasks['" + message + "']";
+        com.notesagent.tenant.TenantContext.set(owner);
+        try {
+            // Leave the emitter unattached to simulate a viewer that navigated away.
+            service.stream(conversation, message, null, "UTC",
+                    new DialogueService.NodeModel("deepseek-v4-pro", false, new java.math.BigDecimal("0.7"), null), false);
+            assertThat(entered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            mvc.perform(get(history).header("Authorization", "Bearer " + token)).andExpect(status().isOk())
+                    .andExpect(jsonPath(task + ".state").value("running"))
+                    .andExpect(jsonPath(task + ".stage").value("note"))
+                    .andExpect(jsonPath(task + ".stages[0]").value("planner"))
+                    .andExpect(jsonPath(task + ".stages[1]").value("node"))
+                    .andExpect(jsonPath(task + ".elapsedMs").isNumber());
+            com.notesagent.tenant.TenantContext.set(owner);
+            service.stream(conversation, message, null, "UTC");
+            release.countDown();
+            JsonNode result = objectMapper.createObjectNode();
+            for (int i = 0; i < 50; i++) {
+                result = objectMapper.readTree(mvc.perform(get(history).header("Authorization", "Bearer " + token))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray())
+                        .path("tasks").path(message.toString());
+                if ("completed".equals(result.path("state").asText())) break;
+                Thread.sleep(50);
+            }
+            assertThat(result.at("/result/draft/mindMap/topic").asText()).isEqualTo("Trace 排查");
+            assertThat(result.at("/result/draft/noteId").asText()).isNotBlank();
+            com.notesagent.tenant.TenantContext.set(owner);
+            service.stream(conversation, message, null, "UTC");
+            assertThat(drafts.get()).isEqualTo(1);
+        } finally {
+            release.countDown();
+            com.notesagent.tenant.TenantContext.clear();
+            server.stop(0);
+        }
+    }
 
     @Test
     void sendsFormalTurnsThroughTheSameGatewayAndKeepsTheSessionPosition() throws Exception {
@@ -93,7 +293,10 @@ class ConversationTest {
                 hasPrerequisiteGrant.set(exchange.getRequestHeaders().getFirst("X-Prerequisite-Capability") != null);
                 byte[] response = """
                         {"action":"reply","answer":"线程属于进程。",
-                         "discussion":{"originalQuestion":"线程和进程有什么关系"},"usage":[]}
+                         "approach":"先定位线程所在的进程。",
+                         "discussion":{"originalQuestion":"线程和进程有什么关系"},"usage":[],
+                         "webReferences":[{"url":"https://openjdk.org/jeps/444","title":"JEP 444"}],
+                         "toolTrace":{"tool":"web_search","status":"ok","resultCount":1}}
                         """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
@@ -104,15 +307,25 @@ class ConversationTest {
         com.notesagent.tenant.TenantContext.set(owner);
         try {
             var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
-                    studySessions, studyAnswers, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+                    studySessions, studyAnswers, userMemory, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
             var reply = gateway.respond(conversation, session, "线程和进程有什么关系");
             assertThat(reply).containsEntry("answer", "线程属于进程。");
+            assertThat(reply).containsEntry("approach", "先定位线程所在的进程。");
+            assertThat(objectMapper.valueToTree(reply).at("/webReferences/0/url").asText())
+                    .isEqualTo("https://openjdk.org/jeps/444");
             assertThat(received.get().at("/studyNode/name").asText()).isEqualTo("线程");
             assertThat(received.get().at("/studyNode/phase").asText()).isEqualTo("unknown");
             assertThat(received.get().has("materials")).isFalse();
             assertThat(hasPrerequisiteGrant.get()).isTrue();
             assertThat(studySessions.find(owner, session).orElseThrow().currentTermId()).isEqualTo(term);
-            assertThat(conversations.messages(owner, conversation, 10).getLast().content()).isEqualTo("线程属于进程。");
+            var stored = conversations.messages(owner, conversation, 10).getLast();
+            assertThat(stored.content()).isEqualTo("线程属于进程。");
+            var metadata = objectMapper.readTree(stored.meta());
+            assertThat(metadata.path("approach").asText()).isEqualTo("先定位线程所在的进程。");
+            assertThat(metadata.at("/webReferences/0/title").asText()).isEqualTo("JEP 444");
+            assertThat(metadata.at("/toolTrace/tool").asText()).isEqualTo("web_search");
+            assertThat(metadata.path("replyReadyMs").asLong(-1)).isNotNegative();
+            assertThat(metadata.path("replyReadyMs").asLong()).isEqualTo((Long) reply.get("replyReadyMs"));
         } finally {
             com.notesagent.tenant.TenantContext.clear();
             server.stop(0);

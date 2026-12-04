@@ -54,6 +54,7 @@ public class HttpNoteClient implements NotePort {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", termName));
         facts.put("explanation", explanation);
+        facts.put("include_mind_map", true);
         facts.put("anchors", anchors.stream()
                 .map(n -> Map.of("name", n, "status", "confirmed")).toList());
 
@@ -102,7 +103,7 @@ public class HttpNoteClient implements NotePort {
                     concepts, relations,
                     root.path("trace").path("prompt_version").asText("note-system-v1"),
                     root.path("trace").path("model").asText("unknown"),
-                    toolRun, root.path("model_calls"));
+                    toolRun, root.path("model_calls"), payload.path("mindMap"));
         } catch (Exception e) {
             log.warn("笔记生成失败，operationId={}，error={}", operationId, e.getClass().getSimpleName());
             throw new IllegalStateException("笔记生成失败，请重试", e);

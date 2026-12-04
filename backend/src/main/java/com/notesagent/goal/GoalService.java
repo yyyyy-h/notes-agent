@@ -63,10 +63,13 @@ public class GoalService {
 
     /** 提议一条学习路径（不落库）。goalText 可以是自然语言，规范名由模型给出。 */
     public PlanPort.Plan propose(String goalText, UUID conversationId, UUID studyHandoffId) {
-        UUID ownerId = TenantContext.require();
+        return proposeForOwner(TenantContext.require(), goalText, conversationId, studyHandoffId);
+    }
+
+    public PlanPort.Plan proposeForOwner(UUID ownerId, String goalText, UUID conversationId, UUID studyHandoffId) {
         String raw = goalText == null ? "" : goalText.trim();
-        if (raw.isEmpty()) {
-            throw new ApiException(400, "GOAL_REQUIRED", "请给出你想学的知识点");
+        if (raw.isEmpty() || raw.length() > 200) {
+            throw new ApiException(400, "GOAL_REQUIRED", "请给出 200 字以内的学习目标");
         }
         JsonNode learningIntent = null;
         if (studyHandoffId != null) {
@@ -101,7 +104,7 @@ public class GoalService {
             }
         }
 
-        var references = materials.fromConversation(conversationId);
+        var references = materials.fromConversation(ownerId, conversationId);
         PlanPort.Plan plan = planPort.propose(ownerId, raw, existing, existingEdges, references, learningIntent);
         try {
             var checked = dropMasteredPrerequisites(plan, ownerId);
@@ -117,6 +120,24 @@ public class GoalService {
             }
             return checked.withExecution(trace, plan.usage());
         }
+    }
+
+    public static Map<String, Object> proposalPayload(String goal, UUID handoff, PlanPort.Plan plan) {
+        var payload = new LinkedHashMap<String, Object>(Map.of(
+                "goal", plan.goal() == null ? "" : plan.goal(),
+                "nodes", plan.nodes().stream().map(n -> Map.of("name", n.name(), "status", n.status(),
+                        "why", n.why() == null ? "" : n.why(), "focus", n.focus() == null ? "" : n.focus(),
+                        "nextUse", n.nextUse() == null ? "" : n.nextUse())).toList(),
+                "edges", plan.edges() == null ? List.of() : plan.edges().stream()
+                        .map(e -> Map.of("from", e.from(), "to", e.to(), "type", e.type(),
+                                "why", e.why() == null ? "" : e.why())).toList(),
+                "order", plan.order() == null ? List.of() : plan.order(),
+                "rationale", plan.rationale() == null ? "" : plan.rationale()));
+        if (handoff != null) payload.put("studyHandoffId", handoff);
+        if (plan.toolTrace() != null) payload.put("toolTrace", plan.toolTrace());
+        var result = new LinkedHashMap<String, Object>(Map.of("goal", goal, "plan", payload));
+        if (plan.usage() != null && plan.usage().isArray()) result.put("usage", plan.usage());
+        return result;
     }
 
     /**

@@ -28,8 +28,9 @@ class Invocation:
 
 class Harness:
     def __init__(self, provider: LlmProvider, request_id: UUID | None = None,
-                 on_stage: Callable[[str], None] | None = None):
+                 on_stage: Callable[[str], None] | None = None, *, node_provider: LlmProvider | None = None):
         self.provider = provider
+        self.node_provider = node_provider
         self.request_id = request_id or uuid4()
         self.invocations: list[Invocation] = []
         self.outcome = "failed"
@@ -40,7 +41,9 @@ class Harness:
         if self.on_stage is not None:
             self.on_stage(role)
         prompt = _read(version)
+        provider = self.node_provider if role == "node" and self.node_provider is not None else self.provider
         for attempt in range(2):
+            start = monotonic()
             request = context if attempt == 0 else {
                 **context, "format_feedback": "上次未通过输出契约。严格按系统要求返回所有必需字段及正确类型。",
             }
@@ -49,11 +52,10 @@ class Harness:
                 breakdown["learning_preferences_applied"] = True
             if memory_trace:
                 breakdown["memory"] = memory_trace
-            start = monotonic()
             status = "unavailable"
             completion = None
             try:
-                completion = self.provider.complete(prompt, user)
+                completion = provider.complete(prompt, user)
                 status = "invalid"
                 result = parse(completion.text)
                 status = "ok"
@@ -63,7 +65,7 @@ class Harness:
                     raise
             finally:
                 self.invocations.append(Invocation(
-                    role, version, self.provider.model, attempt, int((monotonic() - start) * 1000),
+                    role, version, provider.model, attempt, int((monotonic() - start) * 1000),
                     completion.tokens_in if completion else 0, completion.tokens_out if completion else 0, status,
                     completion.cached_tokens if completion else None, breakdown,
                 ))

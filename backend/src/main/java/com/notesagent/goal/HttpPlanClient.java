@@ -3,6 +3,7 @@ package com.notesagent.goal;
 import com.notesagent.study.LearningPreferences;
 import com.notesagent.study.StudyDataAccess;
 import com.notesagent.api.StudyDataController;
+import com.notesagent.chat.UserMemory;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,17 +34,19 @@ import org.springframework.web.client.RestClient;
 public class HttpPlanClient implements PlanPort {
     private final LearningPreferences.Store preferences;
     private final StudyDataAccess studyData;
+    private final UserMemory userMemory;
 
     private static final Logger log = LoggerFactory.getLogger(HttpPlanClient.class);
 
     private final RestClient restClient;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public HttpPlanClient(LearningPreferences.Store preferences, StudyDataAccess studyData,
+    public HttpPlanClient(LearningPreferences.Store preferences, StudyDataAccess studyData, UserMemory userMemory,
                           @Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
                           @Value("${agent.timeout-seconds:60}") int timeoutSeconds) {
         this.preferences = preferences;
         this.studyData = studyData;
+        this.userMemory = userMemory;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
         factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds * 2L + 5));
@@ -72,6 +75,8 @@ public class HttpPlanClient implements PlanPort {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", goal));
         preferences.addTo(ownerId, facts);
+        var memory = userMemory.confirmed(ownerId).stream().map(UserMemory::agentContext).toList();
+        if (!memory.isEmpty()) facts.put("user_memory", memory);
         facts.put("anchors", existingTerms.stream().limit(32)
                 .map(t -> Map.of("name", t.name(), "status", t.status())).toList());
         if (learningIntent != null) facts.put("learning_intent", learningIntent);

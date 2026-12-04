@@ -3,6 +3,7 @@ package com.notesagent.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.chat.ConversationService;
 import com.notesagent.chat.DialogueService;
+import com.notesagent.chat.DialogueTurns;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
@@ -39,7 +40,10 @@ public class ConversationController {
     public record StudyStateRequest(String sessionId, String recitationId) {
     }
 
-    public record DialogueRequest(UUID conversationId, UUID sessionId, @NotBlank @Size(max = 5000) String text) {
+    public record DialogueRequest(UUID conversationId, UUID sessionId, UUID sourceMessageId,
+                                  @NotBlank @Size(max = 5000) String text,
+                                  @Size(max = 80) String timeZone, @jakarta.validation.Valid DialogueService.NodeModel nodeModel,
+                                  boolean planning) {
     }
 
     public record RenameRequest(@NotBlank @Size(max = 40) String title) {
@@ -48,21 +52,27 @@ public class ConversationController {
     private final ConversationService conversations;
     private final ObjectMapper mapper = new ObjectMapper();
     private final DialogueService dialogue;
+    private final DialogueTurns turns;
 
-    public ConversationController(ConversationService conversations, DialogueService dialogue) {
+    public ConversationController(ConversationService conversations, DialogueService dialogue, DialogueTurns turns) {
         this.conversations = conversations;
         this.dialogue = dialogue;
+        this.turns = turns;
     }
 
     @PostMapping("/respond")
     public Map<String, Object> respond(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
-        return dialogue.respond(request.conversationId(), request.sessionId(), request.text());
+        return dialogue.respond(request.conversationId(), request.sessionId(), request.text(), request.timeZone(), request.nodeModel());
     }
 
 
     @PostMapping(value = "/respond/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamDialogue(@jakarta.validation.Valid @RequestBody DialogueRequest request) {
-        return dialogue.stream(request.conversationId(), request.sessionId(), request.text());
+        if (request.conversationId() != null && request.sourceMessageId() != null) {
+            return turns.stream(request.conversationId(), request.sourceMessageId(), request.sessionId(),
+                    request.timeZone(), request.nodeModel(), request.planning());
+        }
+        return dialogue.stream(request.conversationId(), request.sessionId(), request.text(), request.timeZone(), request.nodeModel());
     }
 
     @GetMapping("/respond/traces/{requestId}")
@@ -106,7 +116,10 @@ public class ConversationController {
 
     @GetMapping("/{id}/messages")
     public Map<String, Object> messages(@PathVariable UUID id) {
-        return conversations.messages(id);
+        var tasks = turns.tasks(id, ConversationService.MESSAGE_LIMIT);
+        var result = new java.util.LinkedHashMap<>(conversations.messages(id));
+        if (!tasks.isEmpty()) result.put("tasks", tasks);
+        return result;
     }
 
     @PostMapping("/{id}/messages")

@@ -232,6 +232,24 @@ public class ConversationRepository {
                 conversationId, ownerId, limit));
     }
 
+    public List<Message> messagesBefore(UUID ownerId, UUID conversationId, UUID messageId, int limit) {
+        return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
+                select id, role, content, meta::text, created_at from (
+                    select m.id, m.role, m.content, m.meta, m.created_at
+                    from app.conversation_messages anchor
+                    join app.conversation_messages m
+                        on m.owner_id = anchor.owner_id and m.conversation_id = anchor.conversation_id
+                    where anchor.id = ? and anchor.owner_id = ? and anchor.conversation_id = ?
+                        and anchor.role = 'you' and m.role in ('agent', 'you')
+                        and (m.created_at, m.id) < (anchor.created_at, anchor.id)
+                    order by m.created_at desc, m.id desc limit ?
+                ) preceding order by created_at, id
+                """, (rs, i) -> new Message(rs.getObject("id", UUID.class), rs.getString("role"),
+                        rs.getString("content"), rs.getString("meta"),
+                        rs.getTimestamp("created_at").toInstant().toString()),
+                messageId, ownerId, conversationId, limit));
+    }
+
     /** Transport guard for dialogue. The Python Harness applies the model-token budget. */
     public List<Message> messagesForDialogue(UUID ownerId, UUID conversationId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""

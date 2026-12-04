@@ -3,6 +3,7 @@ package com.notesagent.notes;
 import com.notesagent.api.ApiException;
 import com.notesagent.tenant.TenantAwareJdbc;
 import java.util.UUID;
+import java.util.Objects;
 import org.springframework.stereotype.Repository;
 
 /** 保存用户发起的草稿请求。领取和提交各用一个短事务。 */
@@ -10,7 +11,7 @@ import org.springframework.stereotype.Repository;
 public class NoteDraftOperations {
 
     record Claim(UUID leaseId, UUID noteId) {}
-    private record Operation(UUID termId, UUID noteId, boolean running) {}
+    private record Operation(UUID termId, UUID conversationId, UUID noteId, boolean running) {}
 
     private final TenantAwareJdbc tenantJdbc;
 
@@ -18,20 +19,21 @@ public class NoteDraftOperations {
         this.tenantJdbc = tenantJdbc;
     }
 
-    Claim claim(UUID ownerId, UUID operationId, UUID termId) {
+    Claim claim(UUID ownerId, UUID operationId, UUID termId, UUID conversationId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> {
             jdbc.update("""
-                    insert into app.note_draft_operations (owner_id, operation_id, term_id)
-                    values (?, ?, ?) on conflict (owner_id, operation_id) do nothing
-                    """, ownerId, operationId, termId);
+                    insert into app.note_draft_operations (owner_id, operation_id, term_id, conversation_id)
+                    values (?, ?, ?, ?) on conflict (owner_id, operation_id) do nothing
+                    """, ownerId, operationId, termId, conversationId);
             Operation operation = jdbc.queryForObject("""
-                    select term_id, note_id, coalesce(lease_until > clock_timestamp(), false) as running
+                    select term_id, conversation_id, note_id, coalesce(lease_until > clock_timestamp(), false) as running
                     from app.note_draft_operations where owner_id = ? and operation_id = ? for update
                     """, (rs, row) -> new Operation(rs.getObject("term_id", UUID.class),
-                            rs.getObject("note_id", UUID.class), rs.getBoolean("running")),
+                            rs.getObject("conversation_id", UUID.class), rs.getObject("note_id", UUID.class),
+                            rs.getBoolean("running")),
                     ownerId, operationId);
-            if (!termId.equals(operation.termId())) {
-                throw new ApiException(409, "NOTE_OPERATION_CONFLICT", "该操作已绑定到另一个术语");
+            if (!Objects.equals(termId, operation.termId()) || !Objects.equals(conversationId, operation.conversationId())) {
+                throw new ApiException(409, "NOTE_OPERATION_CONFLICT", "该操作已绑定到其他笔记来源");
             }
             if (operation.noteId() != null) {
                 return new Claim(null, operation.noteId());

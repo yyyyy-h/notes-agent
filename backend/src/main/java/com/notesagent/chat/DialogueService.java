@@ -35,6 +35,14 @@ import org.springframework.web.client.RestClientResponseException;
 /** Java gateway for the Python conversational planner and node agent. */
 @Service
 public class DialogueService {
+    public record NodeModel(
+            @jakarta.validation.constraints.NotNull
+            @jakarta.validation.constraints.Pattern(regexp = "deepseek-flash|deepseek-v4-pro") String model,
+            @jakarta.validation.constraints.NotNull Boolean thinking,
+            @jakarta.validation.constraints.DecimalMin("0") @jakarta.validation.constraints.DecimalMax("2")
+            java.math.BigDecimal temperature,
+            @jakarta.validation.constraints.Pattern(regexp = "low|high|max") String reasoningEffort) {}
+
     private final LearningPreferences.Store preferences;
     private final LearningPreferenceEvidence learningEvidence;
     private final ConversationRepository conversations;
@@ -44,10 +52,11 @@ public class DialogueService {
     private final StudyDataAccess studyData;
     private final SessionRepository sessions;
     private final AskService studyAnswers;
+    private final UserMemory userMemory;
 
     public DialogueService(LearningPreferences.Store preferences, LearningPreferenceEvidence learningEvidence,
                            ConversationRepository conversations, ObjectMapper mapper, StudyDataAccess studyData,
-                           SessionRepository sessions, AskService studyAnswers,
+                           SessionRepository sessions, AskService studyAnswers, UserMemory userMemory,
                            @Value("${agent.enabled:false}") boolean enabled,
                            @Value("${agent.base-url}") String baseUrl,
                            @Value("${agent.timeout-seconds:60}") int timeout,
@@ -59,6 +68,7 @@ public class DialogueService {
         this.studyData = studyData;
         this.sessions = sessions;
         this.studyAnswers = studyAnswers;
+        this.userMemory = userMemory;
         this.enabled = enabled && !token.isBlank();
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
@@ -68,16 +78,26 @@ public class DialogueService {
     }
 
     public Map<String, Object> respond(UUID conversation, UUID session, String text) {
-        return respond(TenantContext.require(), conversation, session, text, null);
+        return respond(conversation, session, text, null);
     }
 
-    public SseEmitter stream(UUID conversation, UUID session, String text) {
+    public Map<String, Object> respond(UUID conversation, UUID session, String text, String timeZone) {
+        return respond(conversation, session, text, timeZone, null);
+    }
+
+    public Map<String, Object> respond(UUID conversation, UUID session, String text, String timeZone, NodeModel nodeModel) {
+        return respond(TenantContext.require(), conversation, session, text, timeZone, null, null,
+                mapper.valueToTree(nodeModel));
+    }
+
+    public SseEmitter stream(UUID conversation, UUID session, String text, String timeZone, NodeModel nodeModel) {
         UUID owner = TenantContext.require();
         var emitter = new SseEmitter(0L);
         Thread.startVirtualThread(() -> {
             try {
                 send(emitter, "ready", Map.of());
-                var reply = respond(owner, conversation, session, text, stage -> send(emitter, "stage", stage));
+                var reply = respond(owner, conversation, session, text, timeZone,
+                        stage -> send(emitter, "stage", stage), null, mapper.valueToTree(nodeModel));
                 send(emitter, "done", reply);
             } catch (ApiException error) {
                 send(emitter, "error", Map.of("code", error.code(), "message", error.getMessage(), "status", error.status()));
@@ -98,14 +118,29 @@ public class DialogueService {
         }
     }
 
+    Map<String, Object> respondToMessage(UUID owner, UUID conversation, UUID session, UUID message,
+                                         String text, String timeZone, Consumer<String> progress, JsonNode nodeModel) {
+        return respond(owner, conversation, session, text, timeZone, progress, message, nodeModel);
+    }
+
     private Map<String, Object> respond(UUID owner, UUID conversation, UUID requestedSession,
-                                        String text, Consumer<String> progress) {
+                                        String text, String timeZone, Consumer<String> progress, UUID messageId,
+                                        JsonNode nodeModel) {
+        long startedAt = System.nanoTime();
         if (!enabled) throw unavailable();
         List<ConversationRepository.Message> messages = List.of();
         if (conversation != null) {
             conversations.title(owner, conversation)
                     .orElseThrow(() -> new ApiException(404, "CONVERSATION_NOT_FOUND", "对话不存在"));
             messages = conversations.messagesForDialogue(owner, conversation);
+            if (messageId != null) {
+                int end = 0;
+                while (end < messages.size() && !messages.get(end).id().equals(messageId)) end++;
+                if (end == messages.size()) {
+                    throw new ApiException(409, "MESSAGE_OUTSIDE_CONTEXT", "原消息已超出可用上下文");
+                }
+                messages = messages.subList(0, end + 1);
+            }
         }
         UUID sessionId = conversation == null ? requestedSession : conversations.studyState(owner, conversation)
                 .map(ConversationRepository.StudyState::sessionId).orElse(null);
@@ -124,6 +159,19 @@ public class DialogueService {
         body.put("requestId", requestId);
         body.put("conversationId", conversation);
         body.put("text", text);
+        if (nodeModel != null && nodeModel.isObject()) body.put("nodeModel", nodeModel);
+        java.time.ZoneId zone;
+        try {
+            zone = timeZone == null ? java.time.ZoneOffset.UTC : java.time.ZoneId.of(timeZone);
+        } catch (java.time.DateTimeException e) {
+            throw new ApiException(400, "INVALID_TIME_ZONE", "无法识别当前时区");
+        }
+        body.put("timeZone", zone.getId());
+        var today = java.time.LocalDate.now(zone);
+        body.put("localDate", today.toString());
+        body.put("userMemory", userMemory.confirmed(owner).stream().map(UserMemory::agentContext).toList());
+        body.put("personalNotesAvailable", userMemory.hasPersonalNotebooks(owner)
+                || !userMemory.confirmedRecent(owner, today).isEmpty());
         if (studyNode != null) {
             var facts = mapper.valueToTree(studyNode.facts());
             var node = (com.fasterxml.jackson.databind.node.ObjectNode) facts;
@@ -189,7 +237,6 @@ public class DialogueService {
         body.put("recent", recent);
         JsonNode response;
         var stages = new ArrayList<String>();
-        long startedAt = System.nanoTime();
         try (var grant = studyData.allowNotes(owner);
              var prerequisite = currentTerm == null ? null : studyData.allowPrerequisite(owner, currentTerm)) {
             var request = client.post().uri(progress == null
@@ -219,9 +266,24 @@ public class DialogueService {
                 || !studyAnswers.currentPhase(owner, currentTerm).equals(studyNode.facts().phase()))) {
             throw staleStudy();
         }
-        if ("workflow".equals(response.path("action").asText()) && studyNode != null) {
-            return Map.of("action", "workflow", "studyAction", response.path("studyAction").asText(),
-                    "usage", usage);
+        if ("workflow".equals(response.path("action").asText()) && (studyNode != null
+                || (conversation != null && sourceMessageId != null
+                    && "note_conversation".equals(response.path("studyAction").asText())))) {
+            String action = response.path("studyAction").asText();
+            if (messageId != null && "note_conversation".equals(action)) {
+                return Map.of("action", "note", "usage", usage);
+            }
+            if (messageId != null && ("note_current".equals(action) || "note_previous".equals(action))) {
+                UUID term = "note_current".equals(action) ? contextTerm : lessonIds.stream()
+                        .filter(id -> !id.equals(contextTerm)).findFirst().orElse(null);
+                if (term == null || ("note_current".equals(action)
+                        && (studyNode.facts().explanation() == null || "queued".equals(studyNode.facts().phase())
+                            || "unknown".equals(studyNode.facts().phase())))) {
+                    throw new ApiException(409, "NO_EXPLANATION", "没有找到要整理的节点讲解");
+                }
+                return Map.of("action", "note", "termId", term, "usage", usage);
+            }
+            return Map.of("action", "workflow", "studyAction", action, "usage", usage);
         }
         if ("study".equals(response.path("action").asText())) {
             String goal = limit(response.path("goal").asText("").strip(), 200);
@@ -247,19 +309,24 @@ public class DialogueService {
         String answer = response.path("answer").asText("");
         JsonNode discussion = response.path("discussion");
         if (answer.isBlank() || !discussion.isObject()) throw unavailable();
+        long replyReadyMs = Duration.ofNanos(System.nanoTime() - startedAt).toMillis();
         JsonNode references = response.path("materialReferences");
+        JsonNode webReferences = response.path("webReferences");
         JsonNode toolTrace = response.path("toolTrace");
+        String approach = limit(response.path("approach").asText("").strip(), 180);
         var studyMeta = new java.util.concurrent.atomic.AtomicReference<String>();
         if (conversation != null) {
             var meta = mapper.createObjectNode().put("dialogueRequestId", requestId.toString());
+            meta.put("replyReadyMs", replyReadyMs);
             UUID nextScope = response.path("resetNode").asBoolean() ? requestId : nodeScope;
             if (nextScope != null) meta.put("nodeScope", nextScope.toString());
             meta.set("discussion", discussion);
             if (!usage.isEmpty()) meta.set("usage", usage);
             if (references.isArray() && !references.isEmpty()) meta.set("references", references);
+            if (webReferences.isArray() && !webReferences.isEmpty()) meta.set("webReferences", webReferences);
             if (toolTrace.isObject()) meta.set("toolTrace", toolTrace);
+            if (!approach.isBlank()) meta.put("approach", approach);
             if (!stages.isEmpty()) {
-                meta.put("progressMs", Duration.ofNanos(System.nanoTime() - startedAt).toMillis());
                 meta.set("progressStages", mapper.valueToTree(stages));
             }
             if (response.path("nodeContext").isObject()) meta.set("nodeContext", response.path("nodeContext"));
@@ -277,13 +344,17 @@ public class DialogueService {
             }
             if (currentTerm == null) learningEvidence.record(owner, conversation, sourceMessageId, text,
                     LearningPreferenceEvidence.Signal.read(response.path("preferenceSignal")));
+            userMemory.recordSignal(owner, sourceMessageId, text, today, response.path("memorySignal"));
         } else if (currentTerm != null) {
             studyMeta.set(finishStudyAnswer(owner, null, null, text, response, studyNode, toolTrace));
         }
         var result = new LinkedHashMap<String, Object>(Map.of(
-                "action", "reply", "answer", answer, "requestId", requestId.toString(), "usage", usage));
+                "action", "reply", "answer", answer, "requestId", requestId.toString(), "usage", usage,
+                "replyReadyMs", replyReadyMs));
         if (references.isArray() && !references.isEmpty()) result.put("materialReferences", references);
+        if (webReferences.isArray() && !webReferences.isEmpty()) result.put("webReferences", webReferences);
         if (toolTrace.isObject()) result.put("toolTrace", toolTrace);
+        if (!approach.isBlank()) result.put("approach", approach);
         if (studyMeta.get() != null) result.put("meta", studyMeta.get());
         return result;
     }
@@ -338,7 +409,9 @@ public class DialogueService {
             if (event.has("error")) throw unavailable();
             if (event.path("result").isObject()) return event.path("result");
             String stage = event.path("stage").asText();
-            if ("planner".equals(stage) || "node".equals(stage) || "compression".equals(stage)) progress.accept(stage);
+            if ("planner".equals(stage) || "node".equals(stage) || "compression".equals(stage)
+                    || "web_search".equals(stage) || "search_notes".equals(stage) || "read_notes".equals(stage)
+                    || "lookup_prerequisite".equals(stage)) progress.accept(stage);
         }
         throw unavailable();
     }

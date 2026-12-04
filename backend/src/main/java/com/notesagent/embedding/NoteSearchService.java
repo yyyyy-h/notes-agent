@@ -4,9 +4,15 @@ import com.notesagent.api.ApiException;
 import com.notesagent.notes.Note;
 import com.notesagent.notes.NoteRepository;
 import com.notesagent.tenant.TenantContext;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -35,12 +41,19 @@ public class NoteSearchService {
     private final NoteEmbeddingRepository embeddings;
     private final NoteRepository notes;
     private final ObjectProvider<EmbeddingPort> portProvider;
+    private final NoteIndexSummary summaries;
+    private final ThreadPoolExecutor summaryWorkers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(64), Thread.ofVirtual().name("note-summary-", 0).factory());
+    private final Semaphore backfillSlots = new Semaphore(2);
+    private final Set<UUID> summarizing = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> backfilling = ConcurrentHashMap.newKeySet();
 
     public NoteSearchService(NoteEmbeddingRepository embeddings, NoteRepository notes,
-                             ObjectProvider<EmbeddingPort> portProvider) {
+                             ObjectProvider<EmbeddingPort> portProvider, NoteIndexSummary summaries) {
         this.embeddings = embeddings;
         this.notes = notes;
         this.portProvider = portProvider;
+        this.summaries = summaries;
     }
 
     private EmbeddingPort port() {
@@ -48,13 +61,13 @@ public class NoteSearchService {
         return port != null && port.enabled() ? port : null;
     }
 
-    /** 一篇笔记的检索文本：标题 + 去标签正文（截断，避免超长）。 */
+    static String plainText(String body) {
+        return body == null ? "" : body.replaceAll("<[^>]*>", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    /** 短笔记保留全文，长笔记的正文由全文摘要代替。 */
     static String indexText(String title, String body) {
-        String plain = body == null ? "" : body.replaceAll("<[^>]*>", " ").replaceAll("\\s+", " ").trim();
-        if (plain.length() > 2000) {
-            plain = plain.substring(0, 2000);
-        }
-        return (title == null ? "" : title) + "\n" + plain;
+        return (title == null ? "" : title) + "\n" + plainText(body);
     }
 
     /** 给一篇笔记建/更新向量（best-effort）。 */
@@ -63,12 +76,49 @@ public class NoteSearchService {
         if (port == null || note == null) {
             return;
         }
-        try {
-            EmbeddingPort.Result result = port.embed(indexText(note.title(), note.body()));
-            embeddings.upsert(ownerId, note.id(), result.model(), result.vector());
-        } catch (Exception e) {
-            log.warn("笔记向量化失败（不影响保存）: {}", e.getMessage());
+        String plain = plainText(note.body());
+        if (plain.codePointCount(0, plain.length()) > 2000) {
+            queueSummary(ownerId, note.id(), port);
+            return;
         }
+        try {
+            EmbeddingPort.Result result = port.embed(indexText(note.title(), plain));
+            embeddings.upsertCurrent(ownerId, note, result.model(), result.vector(), null);
+        } catch (Exception e) {
+            log.warn("笔记向量化失败（不影响保存）: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    private void queueSummary(UUID owner, UUID id, EmbeddingPort port) {
+        if (!summarizing.add(id)) return;
+        try {
+            summaryWorkers.execute(() -> {
+                try {
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        Note current = notes.findById(owner, id).orElse(null);
+                        if (current == null || !"active".equals(current.status())) return;
+                        String plain = plainText(current.body());
+                        if (plain.codePointCount(0, plain.length()) <= 2000
+                                || embeddings.hasCurrentSummary(owner, current)) return;
+                        String summary = summaries.generate(owner, current.title(), plain);
+                        var result = port.embed(indexText(current.title(), summary));
+                        if (embeddings.upsertCurrent(owner, current, result.model(), result.vector(), summary)) return;
+                    }
+                } catch (RuntimeException error) {
+                    log.warn("长笔记摘要索引暂未完成: {}", error.getClass().getSimpleName());
+                } finally {
+                    summarizing.remove(id);
+                }
+            });
+        } catch (RejectedExecutionException saturated) {
+            // This note remains eligible for lazy backfill.
+            summarizing.remove(id);
+        }
+    }
+
+    @jakarta.annotation.PreDestroy
+    void stopSummaryWorkers() {
+        summaryWorkers.shutdownNow();
     }
 
     /** 把还没有向量的笔记补上（一次批量调用）。 */
@@ -81,22 +131,24 @@ public class NoteSearchService {
         if (missing.isEmpty()) {
             return 0;
         }
-        List<String> texts = new ArrayList<>();
-        UUID currentOwner = TenantContext.require();
+        var shortNotes = new java.util.ArrayList<Note>();
         for (UUID id : missing) {
-            notes.findById(currentOwner, id)
-                    .ifPresent(n -> texts.add(indexText(n.title(), n.body())));
+            notes.findById(ownerId, id).ifPresent(note -> {
+                String plain = plainText(note.body());
+                if (plain.codePointCount(0, plain.length()) > 2000) queueSummary(ownerId, note.id(), port);
+                else shortNotes.add(note);
+            });
         }
-        if (texts.isEmpty()) {
+        if (shortNotes.isEmpty()) {
             return 0;
         }
         try {
-            List<EmbeddingPort.Result> results = port.embedBatch(texts);
+            List<EmbeddingPort.Result> results = port.embedBatch(shortNotes.stream()
+                    .map(note -> indexText(note.title(), note.body())).toList());
             int done = 0;
-            for (int i = 0; i < Math.min(results.size(), missing.size()); i++) {
-                embeddings.upsert(ownerId, missing.get(i), results.get(i).model(),
-                        results.get(i).vector());
-                done++;
+            for (int i = 0; i < Math.min(results.size(), shortNotes.size()); i++) {
+                if (embeddings.upsertCurrent(ownerId, shortNotes.get(i), results.get(i).model(),
+                        results.get(i).vector(), null)) done++;
             }
             embeddings.pruneOrphans(ownerId);
             return done;
@@ -126,10 +178,34 @@ public class NoteSearchService {
         }
     }
 
-    public List<NoteEmbeddingRepository.Hit> searchIndexed(String query, int limit) {
+    public List<NoteEmbeddingRepository.Hit> searchIndexed(String query, int limit, NoteDateRange range) {
+        UUID owner = TenantContext.require();
+        scheduleBackfill(owner);
+        if (query == null || query.isBlank()) return embeddings.listByDate(owner, range, limit);
         EmbeddingPort port = port();
         if (port == null) throw new ApiException(503, "NOTE_SEARCH_UNAVAILABLE", "笔记检索暂不可用");
-        return recall(port, TenantContext.require(), query, limit, false);
+        return embeddings.search(owner, port.embed(query).vector(), limit, false, range);
+    }
+
+    public List<NoteEmbeddingRepository.Hit> personalByDate(NoteDateRange range, int limit) {
+        UUID owner = TenantContext.require();
+        scheduleBackfill(owner);
+        return embeddings.listByDate(owner, range, limit, true);
+    }
+
+    private void scheduleBackfill(UUID owner) {
+        if (!backfilling.add(owner)) return;
+        if (!backfillSlots.tryAcquire()) {
+            backfilling.remove(owner);
+            return;
+        }
+        Thread.startVirtualThread(() -> {
+            try { backfill(owner, 24); }
+            finally {
+                backfilling.remove(owner);
+                backfillSlots.release();
+            }
+        });
     }
 
     private List<NoteEmbeddingRepository.Hit> recall(EmbeddingPort port, UUID owner, String query,

@@ -191,7 +191,15 @@ def test_plan_ok() -> None:
     assert resp.payload.order == ["进程", "线程"]
     assert resp.payload.nodes[0].nextUse == "理解线程共享哪些资源"
     assert resp.trace is not None
-    assert resp.trace.prompt_version == "plan-system-v4"
+    assert resp.trace.prompt_version == "plan-system-v5"
+
+
+def test_learning_plan_includes_confirmed_constraints():
+    request = _plan_request().model_dump(mode="json")
+    request["facts"]["user_memory"] = [{"kind": "constraint", "content": "工作日只有二十分钟",
+                                         "observedOn": "2026-12-03"}]
+    _, user = service.build_user_prompt(AgentRequest.model_validate(request))
+    assert "工作日只有二十分钟" in user
 
 
 def test_plan_rejects_unknown_edge_type() -> None:

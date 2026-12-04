@@ -20,6 +20,7 @@ from .harness import Harness
 from .provider import DeepSeekProvider, LlmUnavailable
 from .study_workflow import StudyWorkflow, WorkflowError
 from .tool_harness import StudyToolHarness
+from .web_search import configured_web_search
 
 router = APIRouter(prefix="/internal/teaching")
 log = logging.getLogger(__name__)
@@ -67,7 +68,14 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
     harness = None
     try:
         provider = DeepSeekProvider.from_env()
-        harness = Harness(provider, req.requestId, on_stage)
+        settings = req.nodeModel
+        node_provider = None
+        if settings is not None:
+            node_provider = DeepSeekProvider(
+                provider.api_key, settings.model, provider.base_url, provider.timeout,
+                thinking=settings.thinking, temperature=settings.temperature, reasoning_effort=settings.reasoningEffort,
+            )
+        harness = Harness(provider, req.requestId, on_stage, node_provider=node_provider)
         state = None
         state_trace = {}
         state_read_failed = False
@@ -82,15 +90,19 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
                 state_trace["status"] = "degraded"
         base_url = os.getenv("STUDY_DATA_BASE_URL")
         note_search = None
+        note_read = None
         prerequisite_search = None
         if capability and base_url:
-            tools = StudyToolHarness("dialogue_node", capability, base_url)
+            tools = StudyToolHarness("dialogue_node", capability, base_url, req.timeZone)
             note_search = lambda text: tools.lookup("search_notes", text)
+            reader = StudyToolHarness("dialogue_node", capability, base_url, req.timeZone)
+            note_read = lambda query: reader.lookup("read_note_pages", query)
         if formal and prerequisite_capability and base_url:
             prerequisites = StudyToolHarness("dialogue_node", prerequisite_capability, base_url)
             prerequisite_search = lambda text: prerequisites.lookup("lookup_prerequisite", text)
         result = respond(req, provider, harness, lambda: prepare_node_memory(store, owner, req, harness),
-                         state, note_search, prerequisite_search)
+                         state, note_search, prerequisite_search, web_search=configured_web_search(provider),
+                         note_read=note_read)
         scope = req.requestId if result.resetNode else req.nodeScopeId
         if not formal and result.correction and req.conversationId and scope and req.sourceMessageId and (
             result.resetNode or not state_read_failed

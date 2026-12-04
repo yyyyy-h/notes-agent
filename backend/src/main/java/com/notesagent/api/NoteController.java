@@ -7,6 +7,7 @@ import com.notesagent.notes.NoteService;
 import com.notesagent.embedding.NoteSearchService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -39,6 +41,8 @@ public class NoteController {
             String bodyFormat) {
     }
 
+    public record ConversationDraftRequest(@NotNull UUID conversationId, @NotNull UUID sourceMessageId) {}
+
     private final NoteService notes;
     private final NoteDraftService drafts;
     private final NoteAdoptService adopts;
@@ -58,6 +62,12 @@ public class NoteController {
                 ? null : UUID.fromString(request.notebookId());
         return toJson(notes.create(request.title(), request.body(), notebook,
                 request.bodyFormat()));
+    }
+
+    @PostMapping("/conversation-draft")
+    public Map<String, Object> conversationDraft(@Valid @RequestBody ConversationDraftRequest request,
+            @RequestHeader("Idempotency-Key") UUID operationId) {
+        return drafts.createConversationDraft(request.conversationId(), request.sourceMessageId(), operationId);
     }
 
     @GetMapping
@@ -139,6 +149,8 @@ public class NoteController {
         m.put("title", note.title());
         m.put("body", note.body());
         m.put("bodyFormat", note.bodyFormat());
+        m.put("personalContext", note.personalContext());
+        if (note.mindMap() != null) m.put("mindMap", note.mindMap());
         m.put("status", note.status());
         m.put("source", note.source());
         m.put("termId", note.termId() == null ? null : note.termId().toString());

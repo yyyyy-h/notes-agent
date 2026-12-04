@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -128,6 +128,14 @@ class PlanningEvidence(BaseModel):
     dependencies: list[PlanningDependency] = Field(max_length=16)
 
 
+class UserMemoryFact(BaseModel):
+    kind: Literal["preference", "constraint", "interest", "tendency"]
+    content: str = Field(min_length=1, max_length=500)
+    observedOn: str
+    noteId: uuid.UUID | None = None
+    noteTitle: str | None = None
+
+
 class Facts(BaseModel):
     term: TermFact
     anchors: list[TermRef] = Field(default_factory=list, max_length=32)
@@ -140,6 +148,7 @@ class Facts(BaseModel):
     teaching_task: TeachingTask | None = None
     learning_intent: LearningIntent | None = None
     learning_preferences: LearningPreferences | None = None
+    user_memory: list[UserMemoryFact] = Field(default_factory=list, max_length=40)
     node_understanding: NodeUnderstanding | None = None
     return_point: ReturnPoint | None = None
     planning_evidence: PlanningEvidence | None = None
@@ -148,6 +157,7 @@ class Facts(BaseModel):
     revision_feedback: str | None = Field(default=None, max_length=2000)
     audit_text: str | None = Field(default=None, max_length=6000)
     explanation: str | None = Field(default=None, max_length=6000)
+    include_mind_map: bool = False
     declared_terms: list[str] = Field(default_factory=list, max_length=10)
 
 
@@ -244,11 +254,22 @@ class NoteRelation(BaseModel):
     why: str | None = Field(default=None, max_length=200)
 
 
+class MindMapBranch(BaseModel):
+    label: str = Field(min_length=1, max_length=48, pattern=r"\S")
+    items: list[Annotated[str, Field(min_length=1, max_length=90, pattern=r"\S")]] = Field(min_length=1, max_length=4)
+
+
+class MindMap(BaseModel):
+    topic: str = Field(min_length=1, max_length=72, pattern=r"\S")
+    branches: list[MindMapBranch] = Field(min_length=2, max_length=6)
+
+
 class NoteResult(BaseModel):
     title: str = Field(min_length=2, max_length=200)
     body: str = Field(min_length=20, max_length=8000)
     concepts: list[NoteConcept] = Field(default_factory=list, max_length=6)
     relations: list[NoteRelation] = Field(default_factory=list, max_length=8)
+    mindMap: MindMap | None = None
 
 
 class Usage(BaseModel):

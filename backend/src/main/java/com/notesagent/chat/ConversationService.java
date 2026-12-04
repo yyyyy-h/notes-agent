@@ -16,7 +16,7 @@ public class ConversationService {
 
     private static final int MAX_TITLE = 40;
     private static final int LIST_LIMIT = 100;
-    private static final int MESSAGE_LIMIT = 500;
+    public static final int MESSAGE_LIMIT = 500;
 
     private final ConversationRepository repo;
 

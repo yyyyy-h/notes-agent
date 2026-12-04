@@ -39,11 +39,18 @@ class DeepSeekProvider:
         model: str = "deepseek-flash",
         base_url: str = "https://api.deepseek.com",
         timeout: float = 60.0,
+        *,
+        thinking: bool | None = None,
+        temperature: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.thinking = thinking
+        self.temperature = temperature
+        self.reasoning_effort = reasoning_effort
 
     @classmethod
     def from_env(cls) -> "DeepSeekProvider":
@@ -64,9 +71,16 @@ class DeepSeekProvider:
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "temperature": 0,
             "stream": False,
         }
+        if self.thinking is None:
+            payload["temperature"] = 0
+        else:
+            payload["thinking"] = {"type": "enabled" if self.thinking else "disabled"}
+            if self.thinking and self.reasoning_effort is not None:
+                payload["reasoning_effort"] = self.reasoning_effort
+            if not self.thinking and self.temperature is not None:
+                payload["temperature"] = self.temperature
         try:
             response = httpx.post(
                 f"{self.base_url}/chat/completions",

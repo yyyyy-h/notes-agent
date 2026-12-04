@@ -1,0 +1,66 @@
+package com.notesagent.api;
+
+import com.notesagent.chat.UserMemory;
+import com.notesagent.tenant.TenantContext;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.time.LocalDate;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/user-memory")
+public class UserMemoryController {
+    public record EntryRequest(@NotNull @Pattern(regexp = "preference|constraint|interest|tendency|recent") String kind,
+                               @NotBlank @Size(max = 500) String content,
+                               @NotNull LocalDate observedOn, UUID sourceNoteId) {}
+    public record NotebookAccess(boolean enabled) {}
+    public record NoteAccess(Boolean enabled) {}
+    private final UserMemory memory;
+
+    public UserMemoryController(UserMemory memory) {
+        this.memory = memory;
+    }
+
+    @GetMapping
+    public Map<String, Object> settings() {
+        return memory.settings(TenantContext.require());
+    }
+
+    @PostMapping
+    public Map<String, Object> create(@Valid @RequestBody EntryRequest request) {
+        return save(null, request);
+    }
+
+    @PutMapping("/{id}")
+    public Map<String, Object> update(@PathVariable UUID id, @Valid @RequestBody EntryRequest request) {
+        return save(id, request);
+    }
+
+    private Map<String, Object> save(UUID id, EntryRequest request) {
+        memory.save(TenantContext.require(), id, request.kind(), request.content(), request.observedOn(), request.sourceNoteId());
+        return settings();
+    }
+
+    @DeleteMapping("/{id}")
+    public Map<String, Object> remove(@PathVariable UUID id) {
+        memory.remove(TenantContext.require(), id);
+        return settings();
+    }
+
+    @PutMapping("/notebooks/{id}")
+    public Map<String, Object> notebook(@PathVariable UUID id, @RequestBody NotebookAccess access) {
+        memory.setNotebook(TenantContext.require(), id, access.enabled());
+        return settings();
+    }
+
+    @PutMapping("/notes/{id}")
+    public Map<String, Object> note(@PathVariable UUID id, @RequestBody NoteAccess access) {
+        memory.setNote(TenantContext.require(), id, access.enabled());
+        return Map.of("ok", true);
+    }
+}
