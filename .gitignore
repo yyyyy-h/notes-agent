@@ -44,3 +44,7 @@ backend/src/main/resources/static/
 
 # Local copy of the DeepSeek tokenizer
 /agent-service/tokenizer.json
+
+# Local database backups
+/backups/
+*.dump
