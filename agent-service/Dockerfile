@@ -7,6 +7,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libreoffice-writer libreoffice-impress fonts-noto-cjk \
+    tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim \
+    && rm -rf /var/lib/apt/lists/*
+
 # 先装依赖：这一层可以被缓存，改代码不会重装
 COPY agent-service/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

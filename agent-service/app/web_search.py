@@ -75,10 +75,10 @@ _registry = ToolRegistry(Tool(
 ))
 
 
-def configured_web_search(provider: DeepSeekProvider):
+def configured_web_search(provider: DeepSeekProvider, *, account_only: bool = False):
     if os.getenv("WEB_SEARCH_ENABLED", "true").strip().lower() != "true":
         return None
-    api_key = os.getenv("WEB_SEARCH_API_KEY", "").strip()
+    api_key = "" if account_only else os.getenv("WEB_SEARCH_API_KEY", "").strip()
     if not api_key and isinstance(provider, DeepSeekProvider) and provider.base_url in {_BASE_URL, f"{_BASE_URL}/v1"}:
         api_key = provider.api_key
     if not api_key:

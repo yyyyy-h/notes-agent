@@ -63,4 +63,16 @@ public class UserMemoryController {
         memory.setNote(TenantContext.require(), id, access.enabled());
         return Map.of("ok", true);
     }
+
+    @PutMapping("/notebooks/{id}/automatic")
+    public Map<String, Object> automaticNotebook(@PathVariable UUID id, @RequestBody NotebookAccess access) {
+        memory.setAutomaticNotebook(TenantContext.require(), id, access.enabled());
+        return settings();
+    }
+
+    @PutMapping("/notes/{id}/automatic")
+    public Map<String, Object> automaticNote(@PathVariable UUID id, @RequestBody NotebookAccess access) {
+        memory.pauseAutomaticNote(TenantContext.require(), id, !access.enabled());
+        return Map.of("ok", true);
+    }
 }

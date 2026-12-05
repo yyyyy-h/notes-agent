@@ -21,6 +21,7 @@ public final class PythonWorkflowTestContainer {
         var agent = Runtime.AGENT;
         registry.add("agent.base-url", () -> "http://" + agent.getHost() + ":" + agent.getMappedPort(8001));
         registry.add("TEACHING_SCENE_TOKEN", () -> TOKEN);
+        registry.add("ACCOUNT_KEY_ENCRYPTION_KEY", () -> "ab".repeat(32));
     }
 
     private static GenericContainer<?> start() {
@@ -48,7 +49,7 @@ public final class PythonWorkflowTestContainer {
                                     "bonus_missing": ["B1"], "feedback": "test",
                                 }))
 
-                        DeepSeekProvider.from_env = classmethod(lambda cls: Model())
+                        DeepSeekProvider.complete = lambda self, system, text, **kwargs: Model().complete(system, text)
                         """)
                 .withFileFromString("Dockerfile", """
                         FROM python:3.12-slim

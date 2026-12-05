@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowLeft, BookOpen, FileText, Folder, Plus, Search, Settings2, SquarePen } from 'lucide-react';
 import {
   createNote,
   createNotebook,
@@ -11,6 +12,7 @@ import {
   renameNotebook,
   searchNotes,
   setPersonalNote,
+  setAutomaticMemoryNote,
   updateNote,
   uploadNoteImage,
   type Notebook,
@@ -54,9 +56,11 @@ function snippet(body: string, limit = 80): string {
  * 布局参照 NoteFlow：左边选柜子，中间是带摘要的列表，右边是正文。
  * 这样"找笔记"和"读笔记"在同一屏完成，不用来回展开折叠。
  */
-export default function NotesView({ initialNoteId, onStudyExcerpt }: {
-  initialNoteId: string | null;
+export default function NotesView({ selectedId, onSelectNote, onStudyExcerpt, onLogout }: {
+  selectedId: string | null;
+  onSelectNote: (noteId: string | null, replace?: boolean, expectedId?: string | null) => void;
   onStudyExcerpt: (noteId: string, excerpt: string) => Promise<void>;
+  onLogout?: () => void;
 }) {
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [notebookName, setNotebookName] = useState<string | null>(null);
@@ -72,7 +76,6 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
   const listRequest = useRef(0);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [filter, setFilter] = useState<Filter>({ kind: 'all' });
-  const [selectedId, setSelectedId] = useState(initialNoteId);
   const [openedNote, setOpenedNote] = useState<NoteItem | null>(null);
   const [excerpt, setExcerpt] = useState<{ noteId: string; text: string } | null>(null);
   const [startingStudy, setStartingStudy] = useState(false);
@@ -111,6 +114,20 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
       setSavingPersonalAccess(false);
     }
   }
+
+  async function changeAutomaticMemory(id: string, enabled: boolean) {
+    setSavingPersonalAccess(true);
+    try {
+      await setAutomaticMemoryNote(id, enabled);
+      const patch = { autoMemoryPaused: !enabled };
+      setNotes((current) => current.map((note) => note.id === id ? { ...note, ...patch } : note));
+      setOpenedNote((note) => note?.id === id ? { ...note, ...patch } : note);
+    } catch {
+      setError('暂时无法更改该笔记的自动记忆设置。');
+    } finally {
+      setSavingPersonalAccess(false);
+    }
+  }
   const uploading = pendingUploads > 0;
   const showContent = selectedId !== null || editing !== null;
   const fullscreenEditing = editing !== null && fullscreen;
@@ -119,6 +136,13 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
     setFullscreen(false);
     setEditing(null);
   }
+
+  useEffect(() => {
+    setEditing(null);
+    setFullscreen(false);
+    setDeleteTarget(null);
+    setError(null);
+  }, [selectedId]);
 
   useEffect(() => {
     if (window.matchMedia?.('(max-width: 950px)').matches) {
@@ -245,7 +269,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
       deletedNotes.current.add(id);
       setNotes((items) => items.filter((note) => note.id !== id));
       setResults((items) => items.filter((note) => note.id !== id));
-      setSelectedId((current) => current === id ? null : current);
+      onSelectNote(null, true, id);
       setOpenedNote((current) => current?.id === id ? null : current);
       setDeleteTarget(null);
       setReloadVersion((version) => version + 1);
@@ -299,7 +323,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
           : await updateNote(editing.id, editing.title.trim(), editing.body, editing.bodyFormat);
       closeEditor();
       setOpenedNote(saved);
-      setSelectedId(saved.id);
+      onSelectNote(saved.id, false, selectedId);
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -377,7 +401,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
       : results.map((hit) => ({ ...hit, body: hit.snippet }));
 
   return (
-    <main className={`app wide notes-page library-page${fullscreenEditing ? ' notes-fullscreen' : ''}`}
+    <main className={`app wide notes-page library-page collection-workbench${fullscreenEditing ? ' notes-fullscreen' : ''}`}
           onKeyDown={(event) => {
             if (fullscreenEditing && event.key === 'Escape'
                 && !event.nativeEvent.isComposing && !event.defaultPrevented) {
@@ -385,9 +409,12 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
               setFullscreen(false);
             }
           }}>
-      <header ref={libraryHeader} className="row space-between library-header">
+      <header ref={libraryHeader} className="collection-header library-header">
         <h1>笔记 <span className="library-count">{total} 篇</span></h1>
-        <button className="primary" onClick={startNew}>+ 写笔记</button>
+        <div className="collection-inline">
+          <button className="primary collection-action" onClick={startNew}><SquarePen size={15} aria-hidden="true" />写笔记</button>
+          {onLogout && <button type="button" className="ghost" onClick={onLogout}>退出登录</button>}
+        </div>
       </header>
 
       {error !== null && (
@@ -396,21 +423,21 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
         </p>
       )}
 
-      <div className={`notes-3col${showContent ? ' notes-show-content' : ''}`}>
+      <div className={`notes-3col collection-grid${showContent ? ' notes-show-content collection-show-detail' : ''}`}>
         {/* ① 笔记本 */}
-        <aside className="notebook-rail">
+        <aside className="notebook-rail collection-nav" aria-label="笔记本导航">
           <button
             className={`notebook-item ${filter.kind === 'all' ? 'active' : ''}`}
             onClick={() => setFilter({ kind: 'all' })}
           >
-            <span>全部笔记</span>
+            <span className="collection-inline"><BookOpen size={15} aria-hidden="true" />全部笔记</span>
             <span className="notebook-count">{total}</span>
           </button>
           <button
             className={`notebook-item ${filter.kind === 'unfiled' ? 'active' : ''}`}
             onClick={() => setFilter({ kind: 'unfiled' })}
           >
-            <span>未分类</span>
+            <span className="collection-inline"><FileText size={15} aria-hidden="true" />未分类</span>
             <span className="notebook-count">{unfiledCount}</span>
           </button>
 
@@ -427,33 +454,38 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
               className={`notebook-item notebook-cover ${
                 filter.kind === 'notebook' && filter.id === n.id ? 'active' : ''
               }`}
-              onClick={() => setFilter({ kind: 'notebook', id: n.id })}
             >
-              <span className="notebook-name">{n.name}</span>
-              <span className="notebook-count">{n.noteCount}</span>
-              <span
+              <button type="button" className="collection-notebook-name"
+                aria-pressed={filter.kind === 'notebook' && filter.id === n.id}
+                onClick={() => setFilter({ kind: 'notebook', id: n.id })}>
+                <Folder size={15} aria-hidden="true" /><span className="notebook-name">{n.name}</span>
+                <span className="notebook-count">{n.noteCount}</span>
+              </button>
+              <button type="button"
                 className="notebook-actions"
+                aria-label={`重命名 ${n.name}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   void rename(n.id, n.name);
                 }}
               >
                 改名
-              </span>
-              <span
+              </button>
+              <button type="button"
                 className="notebook-actions danger"
+                aria-label={`删除笔记本 ${n.name}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   void removeNotebook(n.id, n.name);
                 }}
               >
                 删
-              </span>
+              </button>
             </div>
           ))}
           {notebookName === null ? (
             <button className="notebook-add" ref={addNotebookButton} onClick={() => setNotebookName('')}>
-              + 新建笔记本
+              <Plus size={15} aria-hidden="true" /> 新建笔记本
             </button>
           ) : (
             <form className="notebook-create" onSubmit={(event) => void newNotebook(event)}
@@ -489,14 +521,19 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
         </aside>
 
         {/* ② 列表 + 搜索 */}
-        <section className="note-list-pane">
-          <input
+        <section className="note-list-pane collection-list" aria-label="笔记列表">
+          <h2 className="collection-list-title">
+            {filter.kind === 'notebook' ? notebooks.find((item) => item.id === filter.id)?.name ?? '笔记本'
+              : filter.kind === 'agent' ? 'Agent 生成' : filter.kind === 'unfiled' ? '未分类' : '全部笔记'}
+          </h2>
+          <label className="collection-search">
+          <Search size={15} aria-hidden="true" /><input
             className="note-search-input"
             aria-label="搜索笔记"
             placeholder="搜索笔记…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-          />
+          /></label>
           {searching && <p className="muted">搜索中…</p>}
           {query.trim() !== '' && !searching && results.length === 0 && (
             <p className="muted">没有相关笔记</p>
@@ -508,7 +545,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
                 <button className={`note-row ${selectedId === n.id ? 'active' : ''}`}
                         aria-current={selectedId === n.id ? 'true' : undefined}
                         onClick={() => {
-                          setSelectedId(n.id);
+                          onSelectNote(n.id);
                           closeEditor();
                         }}>
                   <span className="note-row-title">{n.title}</span>
@@ -533,10 +570,10 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
         </section>
 
         {/* ③ 正文 / 编辑器 */}
-        <section className="note-content-pane">
+        <section className="note-content-pane collection-content">
           {editing === null && (
-            <button className="ghost notes-back" onClick={() => setSelectedId(null)}>
-              ← 返回笔记列表
+            <button className="ghost notes-back" onClick={() => onSelectNote(null)}>
+              <ArrowLeft size={15} aria-hidden="true" /> 返回笔记列表
             </button>
           )}
           {editing !== null ? (
@@ -591,7 +628,10 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
                   <h2>{selected.title}</h2>
                   <NoteTimestamp value={selected.createdAt || selected.updatedAt} />
                 </div>
-                <div className="row note-content-actions">
+                <div className="row note-content-actions collection-toolbar">
+                  <details key={selected.id} className="collection-properties">
+                    <summary><Settings2 size={15} aria-hidden="true" />笔记设置</summary>
+                    <div className="collection-properties-panel">
                   {selected.source !== 'agent' && <select
                     aria-label="移动到笔记本"
                     className="note-move"
@@ -616,6 +656,16 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
                       <option value="deny">Agent 上下文 · 不使用</option>
                     </select>
                   )}
+                  {selected.status === 'active' && selected.notebookId && (
+                    <select className="note-move" aria-label="自动更新记忆" disabled={savingPersonalAccess}
+                      value={selected.autoMemoryPaused ? 'pause' : 'inherit'}
+                      onChange={(event) => void changeAutomaticMemory(selected.id, event.target.value === 'inherit')}>
+                      <option value="inherit">自动更新记忆 · 跟随笔记本</option>
+                      <option value="pause">自动更新记忆 · 此篇停用</option>
+                    </select>
+                  )}
+                    </div>
+                  </details>
                   <button className={selectedText === '' ? 'ghost' : 'primary'}
                           disabled={selectedText === '' || startingStudy}
                           onMouseDown={(event) => event.preventDefault()}
@@ -651,13 +701,7 @@ export default function NotesView({ initialNoteId, onStudyExcerpt }: {
               </div>
             </>
           ) : (
-            <div className="note-empty">
-              <p>选择一篇笔记</p>
-              <p className="muted">从中间列表点一篇，或者新建一篇。</p>
-              <button className="primary" onClick={startNew}>
-                + 新建笔记
-              </button>
-            </div>
+            <div className="collection-empty"><FileText size={24} strokeWidth={1.4} aria-hidden="true" /><p>选择一篇笔记</p></div>
           )}
         </section>
       </div>

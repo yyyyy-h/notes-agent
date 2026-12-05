@@ -1,5 +1,6 @@
 package com.notesagent.embedding;
 
+import com.notesagent.auth.AccountModelKeys;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
@@ -13,11 +14,13 @@ public class NoteIndexSummary {
     private record Response(String summary) {}
     private final RestClient client;
     private final String token;
+    private final AccountModelKeys accountKeys;
 
-    public NoteIndexSummary(@Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
+    public NoteIndexSummary(AccountModelKeys accountKeys, @Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
                             @Value("${agent.timeout-seconds:60}") int timeout,
                             @Value("${TEACHING_SCENE_TOKEN:}") String token) {
         this.token = token;
+        this.accountKeys = accountKeys;
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
         factory.setReadTimeout(Duration.ofSeconds(timeout));
@@ -29,6 +32,7 @@ public class NoteIndexSummary {
         var result = client.post().uri("/v1/note-index-summary")
                 .headers(headers -> headers.setBearerAuth(token))
                 .header("X-Owner-Id", owner.toString())
+                .headers(headers -> accountKeys.forward(headers, owner))
                 .body(Map.of("title", title, "text", text))
                 .retrieve().body(Response.class);
         if (result == null || result.summary() == null || result.summary().isBlank()

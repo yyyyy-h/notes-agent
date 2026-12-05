@@ -1,10 +1,11 @@
 import { useId, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { NodeModelSettings } from '../api/client';
 
 const storageKey = 'notes-agent.node-model';
 const efforts = ['low', 'high', 'max'] as const;
 const effortLabels = ['低', '高', '最高'];
-const labels = { 'deepseek-flash': 'Flash', 'deepseek-v4-pro': 'V4 Pro' } as const;
+const labels = { 'deepseek-flash': 'deepseek-flash', 'deepseek-v4-pro': 'deepseek-v4-pro' } as const;
 const defaults: NodeModelSettings = {
   model: 'deepseek-flash', thinking: true, temperature: 0.7, reasoningEffort: 'high',
 };
@@ -57,7 +58,7 @@ export default function NodeModelPicker({ settings, onChange, disabled }: {
         disabled={disabled} onClick={() => setOpen(!open)}>
         {labels[settings.model]}
         <span className="node-model-mode">{settings.thinking ? '思考' : settings.temperature.toFixed(1)}</span>
-        <span className="node-model-chevron" aria-hidden="true" />
+        <ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />
       </button>
       {open && !disabled && (
         <section id={panelId} className="node-model-panel" aria-label="节点 Agent 参数">

@@ -47,19 +47,20 @@ public class NoteDraftService {
      * <p>讲解原文存在 session_steps 里，所以刷新后也能生成，不依赖前端传回。
      */
     public Map<String, Object> createDraft(UUID termId, UUID operationId) {
-        return createDraft(TenantContext.require(), termId, null, null, operationId);
+        return createDraft(TenantContext.require(), termId, null, null, operationId, null);
     }
 
     public Map<String, Object> createConversationDraft(UUID conversationId, UUID sourceMessageId, UUID operationId) {
-        return createDraft(TenantContext.require(), null, conversationId, sourceMessageId, operationId);
+        return createDraft(TenantContext.require(), null, conversationId, sourceMessageId, operationId, null);
     }
 
-    public Map<String, Object> createMessageDraft(UUID ownerId, UUID conversationId, UUID messageId, UUID termId) {
-        return createDraft(ownerId, termId, conversationId, messageId, messageId);
+    public Map<String, Object> createMessageDraft(UUID ownerId, UUID conversationId, UUID messageId, UUID termId,
+                                                  String notebookName) {
+        return createDraft(ownerId, termId, conversationId, messageId, messageId, notebookName);
     }
 
     private Map<String, Object> createDraft(UUID ownerId, UUID termId, UUID conversationId,
-                                            UUID sourceMessageId, UUID operationId) {
+                                            UUID sourceMessageId, UUID operationId, String notebookName) {
         var claim = operations.claim(ownerId, operationId, termId, termId == null ? conversationId : null);
         if (claim.noteId() != null) {
             return readDraft(ownerId, claim.noteId());
@@ -67,7 +68,7 @@ public class NoteDraftService {
         try {
             var source = termId == null ? conversationSource(ownerId, conversationId, sourceMessageId)
                     : termSource(ownerId, termId);
-            return generateAndSave(ownerId, termId, conversationId, operationId, claim.leaseId(), source);
+            return generateAndSave(ownerId, termId, conversationId, operationId, claim.leaseId(), source, notebookName);
         } catch (RuntimeException cause) {
             try {
                 operations.release(ownerId, operationId, claim.leaseId());
@@ -115,7 +116,7 @@ public class NoteDraftService {
     }
 
     private Map<String, Object> generateAndSave(UUID ownerId, UUID termId, UUID conversationId, UUID operationId,
-                                               UUID leaseId, Source source) {
+                                               UUID leaseId, Source source, String notebookName) {
         if (!port.enabled()) {
             throw new ApiException(503, "NOTE_DISABLED", "笔记生成未启用");
         }
@@ -126,7 +127,7 @@ public class NoteDraftService {
                 .limit(8)
                 .toList();
 
-        NotePort.Draft draft = port.generate(operationId, source.title(), source.explanation(), anchors);
+        NotePort.Draft draft = port.generate(ownerId, operationId, source.title(), source.explanation(), anchors);
 
         UUID noteId = UUID.randomUUID();
         String extraction = toJson(Map.of(
@@ -144,6 +145,7 @@ public class NoteDraftService {
                 "model", draft.model(),
                 "operation_id", operationId));
         if (conversationId != null) provenanceFields.put("conversation_id", conversationId);
+        if (notebookName != null) provenanceFields.put("notebookName", notebookName);
         if (draft.mindMap() != null && draft.mindMap().isObject()) provenanceFields.put("mindMap", draft.mindMap());
         if (draft.toolRun() != null) {
             provenanceFields.put("tool", Map.of("name", "prepare_note_draft",
@@ -187,6 +189,7 @@ public class NoteDraftService {
                 .map(r -> r.path("from").asText() + " -[" + r.path("type").asText()
                         + "]-> " + r.path("to").asText()).toList());
         body.put("status", note.get("status"));
+        if (note.get("notebookName") != null) body.put("notebookName", note.get("notebookName"));
         return body;
     }
 

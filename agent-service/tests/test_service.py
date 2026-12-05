@@ -191,7 +191,7 @@ def test_plan_ok() -> None:
     assert resp.payload.order == ["进程", "线程"]
     assert resp.payload.nodes[0].nextUse == "理解线程共享哪些资源"
     assert resp.trace is not None
-    assert resp.trace.prompt_version == "plan-system-v5"
+    assert resp.trace.prompt_version == "plan-system-v6"
 
 
 def test_learning_plan_includes_confirmed_constraints():
@@ -402,12 +402,14 @@ def test_formal_plan_prompt_uses_the_handoff_intent():
         "facts": {"term": {"name": "线程可见性"}, "learning_intent": {
             "originalQuestion": "另一个线程什么时候才会看到修改？", "requestEvidence": "我想系统学这个",
             "confusion": "共享变量和看见修改的区别", "revisionId": str(uuid.uuid4()), "version": 2,
-        }},
+        }, "recent_status": [{"kind": "recent", "content": "晚间只有十五分钟", "observedOn": "2026-12-04",
+                               "expiresOn": "2026-12-10"}]},
     })
     assert service.validate_payload("request", request.model_dump(mode="json", exclude_none=True)) == []
     _, prompt = service.build_user_prompt(request)
     assert "共享变量和看见修改的区别" in prompt
     assert '"version": 2' in prompt
+    assert "晚间只有十五分钟" in prompt
 
 
 def test_ask_rejects_too_many_new_terms() -> None:
@@ -440,6 +442,9 @@ def test_embed_endpoint_returns_vectors(monkeypatch) -> None:
         main_module.SiliconFlowEmbedding, "from_env", classmethod(lambda cls: FakeEmbedding())
     )
     client = TestClient(main_module.app)
+    monkeypatch.delenv("SHARED_EMBEDDING_ENABLED", raising=False)
+    assert client.post("/v1/embed", json={"texts": ["幂等"]}).status_code == 503
+    monkeypatch.setenv("SHARED_EMBEDDING_ENABLED", "true")
     resp = client.post("/v1/embed", json={"texts": ["幂等", "线程"]})
     assert resp.status_code == 200
     body = resp.json()

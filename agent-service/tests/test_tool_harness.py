@@ -57,7 +57,10 @@ def test_dialogue_web_search_sends_only_public_query_and_reuses_evidence(monkeyp
     req = DialogueRequest(text="结合公开资料查虚拟线程，这里是我的私人学习记录。",
                           studyNode=StudyNodeFacts(name="线程", phase="explained") if formal else None,
                           previous=Discussion(originalQuestion="如何理解线程", situation="", tension="", outcome=""))
-    result = respond(req, model, web_search=configured_web_search(DeepSeekProvider("test-key")))
+    stages = []
+    result = respond(req, model, harness=Harness(model, on_stage=stages.append),
+                     web_search=configured_web_search(DeepSeekProvider("test-key")))
+    assert stages == ["node", "web_search", f"web_search:{status}:{int(status == 'ok')}", "node"]
     assert json.loads(model.inputs[0])["can_search_web"]
     second = json.loads(model.inputs[1])
     assert not second["can_search_web"]
@@ -189,17 +192,13 @@ def test_dialogue_can_consult_authorized_notes_for_more_than_advice(monkeypatch,
     assert result.materialReferences == [{"noteId": note_id, "title": "近况"}]
 
 
-def test_dialogue_intent_and_node_both_receive_confirmed_memory():
-    model = Model(
-        {"action": "answer", "scope": "new", "situation": "", "tension": "", "outcome": "",
-         "focus": "结合已有起点讲解。", "evidence": "接着学", "intent": "", "confusion": "", "steps": []},
-        {"answer": "我们从上次的卡点继续。", "local": {}},
-    )
+def test_dialogue_node_receives_confirmed_memory_on_opening():
+    model = Model({"answer": "我们从上次的卡点继续。", "local": {}})
     memory = [{"kind": "constraint", "content": "工作日只有二十分钟", "observedOn": "2026-12-03"}]
     request = DialogueRequest(text="接着学", userMemory=memory)
     assert respond(request, model).action == "reply"
-    assert len(model.inputs) == 2
-    assert all(json.loads(call)["user_memory"] == memory for call in model.inputs)
+    assert len(model.inputs) == 1
+    assert json.loads(model.inputs[0])["user_memory"] == memory
 
 
 def test_dialogue_date_only_note_search_passes_calendar_and_timestamps(monkeypatch):
@@ -222,7 +221,7 @@ def test_dialogue_date_only_note_search_passes_calendar_and_timestamps(monkeypat
     stages = []
     result = respond(req, model, Harness(model, on_stage=stages.append),
                      note_search=lambda query: harness.lookup("search_notes", query))
-    assert stages == ["node", "search_notes", "node"]
+    assert stages == ["node", "search_notes", "search_notes:ok:1", "node"]
     assert result.approach == "按创建日期归纳。"
     assert json.loads(model.inputs[0])["note_search_calendar"]["today"] == "2026-12-01"
     supplied = json.loads(model.inputs[1])["note_search"]

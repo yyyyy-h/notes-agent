@@ -49,12 +49,27 @@ public class ExplanationService {
             if (!"explained".equals(state)) {
                 throw new ApiException(409, "INVALID_TRANSITION", "只有待解释的术语可以解释，当前状态: " + state);
             }
-            return saveExplanation(ownerId, termId, sessionId, text, newTerms);
+            return saveExplanation(ownerId, termId, sessionId, text, newTerms, null);
+        });
+    }
+
+    public Map<String, Object> revise(UUID termId, UUID sessionId, String text, List<NewTerm> newTerms,
+                                      StepRepository.OpenStep expected) {
+        UUID ownerId = TenantContext.require();
+        return tenantJdbc.inTenant(ownerId, jdbc -> {
+            var current = jdbc.queryForList("""
+                    select t.id from app.terms t join teaching_workflow.study_sessions s
+                        on s.owner_id = t.owner_id and s.current_term_id = t.id
+                    where t.owner_id = ? and t.id = ? and t.status = 'explained' and s.id = ? and s.status = 'active'
+                    for update of t
+                    """, UUID.class, ownerId, termId, sessionId);
+            if (current.isEmpty()) throw staleExplanation();
+            return saveExplanation(ownerId, termId, sessionId, text, newTerms, expected);
         });
     }
 
     private Map<String, Object> saveExplanation(UUID ownerId, UUID termId, UUID sessionId, String text,
-                                                List<NewTerm> newTerms) {
+                                                List<NewTerm> newTerms, StepRepository.OpenStep expected) {
         List<NewTerm> declared = newTerms == null ? List.of() : newTerms;
 
         // 1) 归一化声明名
@@ -66,6 +81,7 @@ public class ExplanationService {
 
         // 2) 预算：与已有开放段累计（重试不重置）
         var open = steps.findOpen(ownerId, termId);
+        if (expected != null && open.filter(expected::equals).isEmpty()) throw staleExplanation();
         int alreadyUsed = open.map(StepRepository.OpenStep::newTermCount).orElse(0);
         budget.checkNoDuplicateDeclarations(keys);
         budget.checkBudget(alreadyUsed, declared.size());
@@ -79,7 +95,9 @@ public class ExplanationService {
             newTermIds.add(intake.introduce(t.name(), t.definition()));
         }
 
-        if (open.isPresent()) {
+        if (expected != null) {
+            steps.replaceExplanation(ownerId, expected.id(), text, alreadyUsed + declared.size(), newTermIds);
+        } else if (open.isPresent()) {
             steps.appendToStep(ownerId, open.get().id(), text,
                     alreadyUsed + declared.size(), newTermIds);
         } else {
@@ -91,5 +109,9 @@ public class ExplanationService {
                 "status", "explained",
                 "newTermCount", alreadyUsed + declared.size(),
                 "newTermIds", newTermIds.stream().map(UUID::toString).toList());
+    }
+
+    private static ApiException staleExplanation() {
+        return ApiException.conflict("STUDY_STATE_CHANGED", "当前讲解或学习进度已变化，请刷新后再重新讲解。");
     }
 }

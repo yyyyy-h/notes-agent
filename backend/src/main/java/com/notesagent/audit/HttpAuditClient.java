@@ -1,5 +1,6 @@
 package com.notesagent.audit;
 
+import com.notesagent.auth.AccountModelKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
@@ -27,8 +28,11 @@ public class HttpAuditClient implements AuditPort {
     private final RestClient restClient;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public HttpAuditClient(@Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
+    private final AccountModelKeys accountKeys;
+
+    public HttpAuditClient(AccountModelKeys accountKeys, @Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
                            @Value("${agent.timeout-seconds:60}") int timeoutSeconds) {
+        this.accountKeys = accountKeys;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
         factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
@@ -60,6 +64,7 @@ public class HttpAuditClient implements AuditPort {
         try {
             String raw = restClient.post()
                     .uri("/v1/audit")
+                    .headers(headers -> accountKeys.forward(headers, ownerId))
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()

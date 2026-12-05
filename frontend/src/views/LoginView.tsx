@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { login, setToken } from '../api/client';
+import { WorkspaceMark } from '../components/AppRail';
 
 /** 登录页。注册已关闭（D9），账号只能由管理入口创建。 */
-export default function LoginView({ onLoggedIn }: { onLoggedIn: () => void }) {
+export default function LoginView({ onLoggedIn }: { onLoggedIn: (username: string) => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -15,7 +16,7 @@ export default function LoginView({ onLoggedIn }: { onLoggedIn: () => void }) {
     try {
       const result = await login(username, password);
       setToken(result.token);
-      onLoggedIn();
+      onLoggedIn(result.user.username);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -25,7 +26,8 @@ export default function LoginView({ onLoggedIn }: { onLoggedIn: () => void }) {
 
   return (
     <main className="app narrow login-page">
-      <h1>A-note</h1>
+      <h1 className="login-brand"><WorkspaceMark />A-sage</h1>
+      <p>The Loyal Minister of a Tyrant</p>
       <p className="hint">注册已关闭。账号需由管理入口创建。</p>
       <form className="card" onSubmit={submit}>
         <label>

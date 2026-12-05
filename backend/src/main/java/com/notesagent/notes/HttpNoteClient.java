@@ -1,7 +1,9 @@
 package com.notesagent.notes;
 
+import com.notesagent.auth.AccountModelKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.notesagent.api.ApiException;
 import com.notesagent.tenant.TenantContext;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -29,9 +31,12 @@ public class HttpNoteClient implements NotePort {
     private final String gatewayToken;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public HttpNoteClient(@Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
+    private final AccountModelKeys accountKeys;
+
+    public HttpNoteClient(AccountModelKeys accountKeys, @Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
                           @Value("${agent.timeout-seconds:60}") int timeoutSeconds,
                           @Value("${TEACHING_SCENE_TOKEN:}") String gatewayToken) {
+        this.accountKeys = accountKeys;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
         factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
@@ -51,6 +56,11 @@ public class HttpNoteClient implements NotePort {
 
     @Override
     public Draft generate(UUID operationId, String termName, String explanation, List<String> anchors) {
+        return generate(TenantContext.require(), operationId, termName, explanation, anchors);
+    }
+
+    @Override
+    public Draft generate(UUID ownerId, UUID operationId, String termName, String explanation, List<String> anchors) {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put("term", Map.of("name", termName));
         facts.put("explanation", explanation);
@@ -69,7 +79,8 @@ public class HttpNoteClient implements NotePort {
             String raw = restClient.post()
                     .uri("/v1/note")
                     .headers(headers -> headers.setBearerAuth(gatewayToken))
-                    .header("X-Owner-Id", TenantContext.require().toString())
+                    .header("X-Owner-Id", ownerId.toString())
+                    .headers(headers -> accountKeys.forward(headers, ownerId))
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()
@@ -104,9 +115,11 @@ public class HttpNoteClient implements NotePort {
                     root.path("trace").path("prompt_version").asText("note-system-v1"),
                     root.path("trace").path("model").asText("unknown"),
                     toolRun, root.path("model_calls"), payload.path("mindMap"));
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("笔记生成失败，operationId={}，error={}", operationId, e.getClass().getSimpleName());
-            throw new IllegalStateException("笔记生成失败，请重试", e);
+            throw new ApiException(503, "NOTE_GENERATION_FAILED", "笔记草稿未生成，可以从原消息重试。");
         }
     }
 }

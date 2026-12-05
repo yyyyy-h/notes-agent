@@ -45,11 +45,16 @@ public class NoteRepository {
     /** 指定正文格式（markdown | html）。 */
     public void insert(UUID id, UUID ownerId, String title, String body, UUID notebookId,
                        String bodyFormat) {
+        insert(id, ownerId, title, body, notebookId, bodyFormat, "UTC");
+    }
+
+    public void insert(UUID id, UUID ownerId, String title, String body, UUID notebookId,
+                       String bodyFormat, String timeZone) {
         tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "insert into app.notes (id, owner_id, title, body, notebook_id, body_format) "
-                        + "values (?, ?, ?, ?, ?, ?)",
+                "insert into app.notes (id, owner_id, title, body, notebook_id, body_format, memory_zone) "
+                        + "values (?, ?, ?, ?, ?, ?, ?)",
                 id, ownerId, title, body, notebookId,
-                bodyFormat == null ? "markdown" : bodyFormat));
+                bodyFormat == null ? "markdown" : bodyFormat, timeZone == null ? "UTC" : timeZone));
     }
 
     /** Agent 草稿：带溯源与抽取结果（采用时才用）。 */
@@ -65,7 +70,7 @@ public class NoteRepository {
     public Optional<Map<String, Object>> findRaw(UUID ownerId, UUID noteId) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
                         "select id, title, body, status, source, term_id, extraction::text as extraction, "
-                                + "(provenance->'mindMap')::text as mind_map "
+                                + "(provenance->'mindMap')::text as mind_map, provenance->>'notebookName' as notebook_name "
                                 + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
                         (rs, i) -> {
                             Map<String, Object> m = new java.util.LinkedHashMap<>();
@@ -77,6 +82,7 @@ public class NoteRepository {
                             m.put("termId", rs.getObject("term_id", UUID.class));
                             m.put("extraction", rs.getString("extraction"));
                             m.put("mindMap", rs.getString("mind_map"));
+                            m.put("notebookName", rs.getString("notebook_name"));
                             return m;
                         },
                         noteId, ownerId)
@@ -94,7 +100,7 @@ public class NoteRepository {
         return tenantJdbc.inTenant(ownerId, jdbc -> {
             List<Note> rows = jdbc.query(
                     "select id, owner_id, title, body, body_format, status, source, term_id, notebook_id, "
-                            + "created_at, updated_at, deleted_at, personal_context, (provenance->'mindMap')::text as mind_map "
+                            + "created_at, updated_at, deleted_at, personal_context, auto_memory_paused, (provenance->'mindMap')::text as mind_map "
                             + "from app.notes where id = ? and owner_id = ? and deleted_at is null",
                     NoteRepository::mapRow, noteId, ownerId);
             return rows.stream().findFirst();
@@ -116,7 +122,7 @@ public class NoteRepository {
     public List<Note> list(UUID ownerId, int limit, UUID notebookId, boolean unfiledOnly, boolean agentOnly) {
         StringBuilder sql = new StringBuilder(
                 "select id, owner_id, title, body, body_format, status, source, term_id, notebook_id, "
-                        + "created_at, updated_at, deleted_at, personal_context, (provenance->'mindMap')::text as mind_map "
+                        + "created_at, updated_at, deleted_at, personal_context, auto_memory_paused, (provenance->'mindMap')::text as mind_map "
                         + "from app.notes where owner_id = ? and deleted_at is null ");
         if (agentOnly) {
             sql.append("and source = 'agent' ");
@@ -141,16 +147,15 @@ public class NoteRepository {
 
     /** 正文 + 可选格式（null 表示不改格式）。 */
     public int update(UUID ownerId, UUID noteId, String title, String body, String bodyFormat) {
-        if (bodyFormat == null) {
-            return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                    "update app.notes set title = ?, body = ?, updated_at = now() "
-                            + "where id = ? and owner_id = ? and deleted_at is null",
-                    title, body, noteId, ownerId));
-        }
+        return update(ownerId, noteId, title, body, bodyFormat, null);
+    }
+
+    public int update(UUID ownerId, UUID noteId, String title, String body, String bodyFormat, String timeZone) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.update(
-                "update app.notes set title = ?, body = ?, body_format = ?, updated_at = now() "
+                "update app.notes set title = ?, body = ?, body_format = coalesce(?, body_format), "
+                        + "memory_zone = coalesce(?, memory_zone), updated_at = now() "
                         + "where id = ? and owner_id = ? and deleted_at is null",
-                title, body, bodyFormat, noteId, ownerId));
+                title, body, bodyFormat, timeZone, noteId, ownerId));
     }
 
     /** 软删除。@return 受影响行数 */
@@ -182,7 +187,8 @@ public class NoteRepository {
                 rs.getTimestamp("created_at").toInstant(),
                 rs.getTimestamp("updated_at").toInstant(),
                 rs.getTimestamp("deleted_at") == null ? null : rs.getTimestamp("deleted_at").toInstant(),
-                readMindMap(rs.getString("mind_map")), rs.getObject("personal_context", Boolean.class));
+                readMindMap(rs.getString("mind_map")), rs.getObject("personal_context", Boolean.class),
+                rs.getBoolean("auto_memory_paused"));
     }
 
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();

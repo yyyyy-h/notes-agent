@@ -1,5 +1,6 @@
 package com.notesagent.study;
 
+import com.notesagent.auth.AccountModelKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
@@ -34,11 +35,14 @@ public class StudyWorkflowClient {
     private record Change(UUID sessionId, String reason) {
     }
 
-    public StudyWorkflowClient(@Value("${agent.base-url}") String baseUrl,
+    private final AccountModelKeys accountKeys;
+
+    public StudyWorkflowClient(AccountModelKeys accountKeys, @Value("${agent.base-url}") String baseUrl,
                                @Value("${TEACHING_SCENE_TOKEN:}") String token,
                                @Value("${llm.enabled:false}") boolean judgeEnabled,
                                @Value("${llm.timeout-seconds:60}") int judgeTimeout,
                                ObjectMapper mapper) {
+        this.accountKeys = accountKeys;
         this.configured = !token.isBlank();
         this.judgeEnabled = judgeEnabled;
         this.mapper = mapper;
@@ -90,6 +94,7 @@ public class StudyWorkflowClient {
         try {
             var request = transport.method(method).uri(PREFIX + path, variables)
                     .header("X-Owner-Id", TenantContext.require().toString());
+            if (transport == judgeClient) request.headers(headers -> accountKeys.forward(headers, TenantContext.require()));
             if (body != null) request.body(body);
             var response = request.retrieve();
             if (method == HttpMethod.PUT) {

@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from .context_budget import prepare_input
 from .prompts import _read
 from .provider import LlmProvider, LlmUnavailable
+from .reply_stream import ReplyStream
 
 T = TypeVar("T")
 
@@ -28,16 +29,27 @@ class Invocation:
 
 class Harness:
     def __init__(self, provider: LlmProvider, request_id: UUID | None = None,
-                 on_stage: Callable[[str], None] | None = None, *, node_provider: LlmProvider | None = None):
+                 on_stage: Callable[[str], None] | None = None, *, node_provider: LlmProvider | None = None,
+                 on_preview: Callable[[str | None], None] | None = None):
         self.provider = provider
         self.node_provider = node_provider
         self.request_id = request_id or uuid4()
         self.invocations: list[Invocation] = []
         self.outcome = "failed"
         self.on_stage = on_stage
+        self.on_preview = on_preview
+
+    def record_tool_result(self, stage: str, trace: dict) -> None:
+        self.invocations[-1].context["tool_call"] = trace
+        if self.on_stage is not None:
+            status = trace.get("status")
+            status = status if status in ("ok", "empty", "timeout") else "error"
+            count = trace.get("resultCount", 0)
+            count = min(count, 99999) if type(count) is int and count >= 0 and status == "ok" else 0
+            self.on_stage(f"{stage}:{status}:{count}")
 
     def invoke(self, role: str, version: str, context: dict, parse: Callable[[str], T],
-               *, memory_trace: dict | None = None) -> T:
+               *, memory_trace: dict | None = None, images: tuple[str, ...] = ()) -> T:
         if self.on_stage is not None:
             self.on_stage(role)
         prompt = _read(version)
@@ -54,8 +66,20 @@ class Harness:
                 breakdown["memory"] = memory_trace
             status = "unavailable"
             completion = None
+            stream = getattr(provider, "stream_complete", None)
+            preview = None
+            if role == "node" and stream and self.on_preview:
+                preview = ReplyStream(self.on_preview)
+            model_started = monotonic()
+
+            def forward(delta: str) -> None:
+                if delta.strip() and "first_content_ms" not in breakdown:
+                    breakdown["first_content_ms"] = int((monotonic() - model_started) * 1000)
+                preview.feed(delta)
+
             try:
-                completion = provider.complete(prompt, user)
+                options = {"images": images} if images else {}
+                completion = stream(prompt, user, forward, **options) if preview else provider.complete(prompt, user, **options)
                 status = "invalid"
                 result = parse(completion.text)
                 status = "ok"
@@ -64,6 +88,8 @@ class Harness:
                 if attempt:
                     raise
             finally:
+                if preview and (status != "ok" or not isinstance(getattr(result, "answer", None), str)):
+                    preview.reset()
                 self.invocations.append(Invocation(
                     role, version, provider.model, attempt, int((monotonic() - start) * 1000),
                     completion.tokens_in if completion else 0, completion.tokens_out if completion else 0, status,

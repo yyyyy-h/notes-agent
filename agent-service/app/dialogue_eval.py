@@ -22,8 +22,8 @@ def main() -> None:
         print(result.answer, flush=True)
         return result
 
-    run("无额外背景", DialogueRequest(text=question), ["planner", "node"], "opened")
-    first = run("有真实场景", DialogueRequest(text=question, recent=[previous_turn]), ["planner", "node"], "opened")
+    run("无额外背景", DialogueRequest(text=question), ["node"], "opened")
+    first = run("有真实场景", DialogueRequest(text=question, recent=[previous_turn]), ["node"], "opened")
     local_question = "你刚才说可以先缩小任务，这个场景里能举个更小的动作吗？"
     local = run("节点小卡点", DialogueRequest(text=local_question, previous=first.discussion, nodeContext=first.nodeContext,
                 recent=[RecentTurn(role="agent", text=first.answer[:800])]), ["node"], "local")
@@ -31,7 +31,7 @@ def main() -> None:
     revised = run("更正主要困境", DialogueRequest(
         text="我不是在犹豫该不该休息。我真正担心的是，停下来以后明天完全接不上任务。",
         previous=local.discussion, nodeContext=local.nodeContext,
-        recent=[RecentTurn(role="you", text=local_question)]), ["node", "planner"], "replanned")
+        recent=[RecentTurn(role="you", text=local_question)]), ["node"], "replanned")
     assert revised.discussion.focus != first.discussion.focus
     print("结构回归通过。人工复核回答是否以同一场景给出判断、引用已知事实、沿更正讲清恢复行动。")
 

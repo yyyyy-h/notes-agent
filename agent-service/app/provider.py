@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Callable, Protocol
 
 import httpx
 
@@ -64,14 +65,18 @@ class DeepSeekProvider:
             timeout=float(os.environ.get("LLM_TIMEOUT_SECONDS", "60")),
         )
 
-    def complete(self, system: str, user: str) -> Completion:
+    def _payload(self, system: str, user: str, *, stream: bool, images: tuple[str, ...] = ()) -> dict:
+        content = user
+        if images:
+            content = [{"type": "text", "text": user}, *(
+                {"type": "image_url", "image_url": {"url": image}} for image in images)]
         payload = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": user},
+                {"role": "user", "content": content},
             ],
-            "stream": False,
+            "stream": stream,
         }
         if self.thinking is None:
             payload["temperature"] = 0
@@ -81,14 +86,17 @@ class DeepSeekProvider:
                 payload["reasoning_effort"] = self.reasoning_effort
             if not self.thinking and self.temperature is not None:
                 payload["temperature"] = self.temperature
+        return payload
+
+    def _headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+
+    def complete(self, system: str, user: str, *, images: tuple[str, ...] = ()) -> Completion:
         try:
             response = httpx.post(
                 f"{self.base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
+                headers=self._headers(),
+                json=self._payload(system, user, stream=False, images=images),
                 timeout=self.timeout,
             )
             response.raise_for_status()
@@ -96,10 +104,41 @@ class DeepSeekProvider:
         except Exception as exc:  # noqa: BLE001 - 任何异常都视为不可用
             raise LlmUnavailable(f"LLM 调用失败: {exc}") from exc
 
-        text = body.get("choices", [{}])[0].get("message", {}).get("content", "")
+        return self._completion(body.get("choices", [{}])[0].get("message", {}).get("content", ""),
+                                body.get("usage") or {})
+
+    def stream_complete(self, system: str, user: str, on_delta: Callable[[str], None],
+                        *, images: tuple[str, ...] = ()) -> Completion:
+        payload = self._payload(system, user, stream=True, images=images)
+        payload["stream_options"] = {"include_usage": True}
+        chunks = []
+        usage = {}
+        try:
+            with httpx.stream("POST", f"{self.base_url}/chat/completions", headers=self._headers(),
+                              json=payload, timeout=self.timeout) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        return self._completion("".join(chunks), usage)
+                    event = json.loads(data)
+                    if event.get("error"):
+                        raise LlmUnavailable("模型流式响应失败")
+                    usage = event.get("usage") or usage
+                    choices = event.get("choices") or []
+                    if choices and (text := choices[0].get("delta", {}).get("content")):
+                        chunks.append(text)
+                        on_delta(text)
+        except (httpx.HTTPError, ValueError) as exc:
+            raise LlmUnavailable("模型流式响应读取失败") from exc
+        raise LlmUnavailable("模型流式响应提前结束")
+
+    @staticmethod
+    def _completion(text: str, usage: dict) -> Completion:
         if not text.strip():
             raise LlmUnavailable("模型返回为空")
-        usage = body.get("usage", {})
         return Completion(
             text=text,
             tokens_in=int(usage.get("prompt_tokens", 0)),

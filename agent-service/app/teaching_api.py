@@ -9,14 +9,18 @@ from threading import Thread
 from typing import Annotated, Callable, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+from . import profile_graph
 from .teaching_store import PostgresTeachingStore, TraceWriteError, configured_store
 from .contract import TeachingTask
 from .dialogue import DialogueRequest, DialogueResult, respond
 from .dialogue_memory import MemoryStoreError, prepare_node_memory
 from .harness import Harness
+from .library import parse_file
+from .library_tools import LibrarySession
 from .provider import DeepSeekProvider, LlmUnavailable
 from .study_workflow import StudyWorkflow, WorkflowError
 from .tool_harness import StudyToolHarness
@@ -46,6 +50,32 @@ def gateway_owner(
     return x_owner_id
 
 
+def request_provider(request: Request) -> DeepSeekProvider:
+    key = request.headers.get("x-account-deepseek-key")
+    if not key:
+        raise HTTPException(403, "请在用户中心保存并启用自己的 DeepSeek API Key 后重试。")
+    try:
+        owner = UUID(request.headers.get("x-owner-id", ""))
+    except ValueError:
+        raise HTTPException(401, "教学网关身份无效") from None
+    gateway_owner(request.headers.get("authorization"), owner)
+    model = request.headers.get("x-account-deepseek-model")
+    if model not in {"deepseek-flash", "deepseek-v4-pro"}:
+        raise HTTPException(400, "账户模型配置无效")
+    return DeepSeekProvider(key, model, "https://api.deepseek.com",
+                            float(os.environ.get("LLM_TIMEOUT_SECONDS", "60")))
+
+
+@router.post("/library/parse")
+def parse_library_file(data: Annotated[bytes, Body(media_type="application/octet-stream")],
+                       owner: Annotated[UUID, Depends(gateway_owner)],
+                       x_library_file_type: Annotated[str, Header()]) -> dict:
+    try:
+        return parse_file(data, x_library_file_type)
+    except ValueError as error:
+        raise HTTPException(422, "文件无法解析") from error
+
+
 def require_store() -> PostgresTeachingStore:
     store = configured_store()
     if store is None:
@@ -54,20 +84,26 @@ def require_store() -> PostgresTeachingStore:
 
 
 @router.post("/dialogue", response_model=DialogueResult)
-def dialogue(req: DialogueRequest, owner: Annotated[UUID, Depends(gateway_owner)],
+def dialogue(req: DialogueRequest, request: Request, owner: Annotated[UUID, Depends(gateway_owner)],
              store: Annotated[PostgresTeachingStore, Depends(require_store)],
              x_study_data_capability: Annotated[str | None, Header()] = None,
-             x_prerequisite_capability: Annotated[str | None, Header()] = None) -> DialogueResult:
+             x_prerequisite_capability: Annotated[str | None, Header()] = None,
+             x_library_capability: Annotated[str | None, Header()] = None) -> DialogueResult:
     return run_dialogue(req, owner, store, capability=x_study_data_capability,
-                        prerequisite_capability=x_prerequisite_capability)
+                        prerequisite_capability=x_prerequisite_capability, library_capability=x_library_capability,
+                        model_provider=request_provider(request))
 
 
 def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore,
                  on_stage: Callable[[str], None] | None = None, capability: str | None = None,
-                 prerequisite_capability: str | None = None) -> DialogueResult:
+                 prerequisite_capability: str | None = None,
+                 on_preview: Callable[[str | None], None] | None = None,
+                 library_capability: str | None = None, model_provider: DeepSeekProvider | None = None) -> DialogueResult:
     harness = None
     try:
-        provider = DeepSeekProvider.from_env()
+        req = req.model_copy(update={"profileEvidence": profile_graph.related_evidence(
+            owner, [*req.userMemory, *req.recentStatus])})
+        provider = model_provider if model_provider is not None else DeepSeekProvider.from_env()
         settings = req.nodeModel
         node_provider = None
         if settings is not None:
@@ -75,7 +111,7 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
                 provider.api_key, settings.model, provider.base_url, provider.timeout,
                 thinking=settings.thinking, temperature=settings.temperature, reasoning_effort=settings.reasoningEffort,
             )
-        harness = Harness(provider, req.requestId, on_stage, node_provider=node_provider)
+        harness = Harness(provider, req.requestId, on_stage, node_provider=node_provider, on_preview=on_preview)
         state = None
         state_trace = {}
         state_read_failed = False
@@ -89,6 +125,8 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
                 state_read_failed = True
                 state_trace["status"] = "degraded"
         base_url = os.getenv("STUDY_DATA_BASE_URL")
+        library = LibrarySession(base_url, library_capability, provider, (node_provider or provider).model, req.text) \
+            if base_url and library_capability else None
         note_search = None
         note_read = None
         prerequisite_search = None
@@ -101,8 +139,9 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
             prerequisites = StudyToolHarness("dialogue_node", prerequisite_capability, base_url)
             prerequisite_search = lambda text: prerequisites.lookup("lookup_prerequisite", text)
         result = respond(req, provider, harness, lambda: prepare_node_memory(store, owner, req, harness),
-                         state, note_search, prerequisite_search, web_search=configured_web_search(provider),
-                         note_read=note_read)
+                         state, note_search, prerequisite_search,
+                         web_search=configured_web_search(provider, account_only=model_provider is not None),
+                         note_read=note_read, library=library)
         scope = req.requestId if result.resetNode else req.nodeScopeId
         if not formal and result.correction and req.conversationId and scope and req.sourceMessageId and (
             result.resetNode or not state_read_failed
@@ -132,7 +171,10 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
             for call in harness.invocations:
                 if call.role == "node":
                     call.context["intent_revision"] = intent_trace
-        return result.model_copy(update={"usage": harness.invocations})
+        updates = {"usage": harness.invocations}
+        if library and result.action == "reply":
+            updates["libraryReferences"] = list(library.references.values())[:20]
+        return result.model_copy(update=updates)
     except (LlmUnavailable, ValueError) as error:
         if harness is not None:
             harness.outcome = "failed"
@@ -146,16 +188,20 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
 
 
 @router.post("/dialogue/stream")
-def dialogue_stream(req: DialogueRequest, owner: Annotated[UUID, Depends(gateway_owner)],
+def dialogue_stream(req: DialogueRequest, request: Request, owner: Annotated[UUID, Depends(gateway_owner)],
                     store: Annotated[PostgresTeachingStore, Depends(require_store)],
                     x_study_data_capability: Annotated[str | None, Header()] = None,
-                    x_prerequisite_capability: Annotated[str | None, Header()] = None) -> StreamingResponse:
+                    x_prerequisite_capability: Annotated[str | None, Header()] = None,
+                    x_library_capability: Annotated[str | None, Header()] = None) -> StreamingResponse:
+    provider = request_provider(request)
     events: SimpleQueue[dict | None] = SimpleQueue()
 
     def produce() -> None:
         try:
             result = run_dialogue(req, owner, store, lambda role: events.put({"stage": role}),
-                                  capability=x_study_data_capability, prerequisite_capability=x_prerequisite_capability)
+                                  capability=x_study_data_capability, prerequisite_capability=x_prerequisite_capability,
+                                  library_capability=x_library_capability, model_provider=provider,
+                                  on_preview=lambda text: events.put({"reset": True} if text is None else {"delta": text}))
             events.put({"result": result.model_dump(mode="json")})
         except Exception:
             log.warning("对话执行失败，请求 %s", req.requestId)
@@ -259,8 +305,8 @@ def adopt_plan(conversation: UUID, version: UUID, session: UUID, flow: Workflow)
 
 
 @router.post("/workflow/terms/{term}/restatement")
-def restate(term: UUID, request: Restatement, flow: Workflow):
-    provider = DeepSeekProvider.from_env if request.judgeEnabled else None
+def restate(term: UUID, request: Restatement, http_request: Request, flow: Workflow):
+    provider = (lambda: request_provider(http_request)) if request.judgeEnabled else None
     return flow.restate(term, request.sessionId, request.text, request.idempotencyKey, provider)
 
 

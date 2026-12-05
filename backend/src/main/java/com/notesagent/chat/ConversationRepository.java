@@ -252,6 +252,14 @@ public class ConversationRepository {
 
     /** Transport guard for dialogue. The Python Harness applies the model-token budget. */
     public List<Message> messagesForDialogue(UUID ownerId, UUID conversationId) {
+        return modelHistory(ownerId, conversationId, null);
+    }
+
+    public List<Message> messagesForLesson(UUID ownerId, UUID conversationId, UUID termId) {
+        return modelHistory(ownerId, conversationId, termId);
+    }
+
+    private List<Message> modelHistory(UUID ownerId, UUID conversationId, UUID lessonTerm) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query("""
                 select id, role, content, meta::text as meta, created_at from (
                     select id, role, content, meta, created_at,
@@ -259,6 +267,8 @@ public class ConversationRepository {
                                over (order by created_at desc, id desc) as bytes
                     from app.conversation_messages
                     where conversation_id = ? and owner_id = ? and role in ('you', 'agent', 'plan')
+                      and (cast(? as uuid) is null or (task_note is null and task_result->>'action' is distinct from 'note'
+                            and meta->>'lessonTermId' is distinct from cast(? as text)))
                 ) history
                 where bytes <= ?
                 order by created_at, id
@@ -266,7 +276,7 @@ public class ConversationRepository {
                 (rs, i) -> new Message(rs.getObject("id", UUID.class), rs.getString("role"),
                         rs.getString("content"), rs.getString("meta"),
                         rs.getTimestamp("created_at").toInstant().toString()),
-                conversationId, ownerId, 16 * 1024 * 1024));
+                conversationId, ownerId, lessonTerm, lessonTerm, 16 * 1024 * 1024));
     }
 
     public Optional<String> lessonExplanation(UUID ownerId, UUID conversationId, UUID termId) {

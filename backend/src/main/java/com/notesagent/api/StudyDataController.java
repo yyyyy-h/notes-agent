@@ -1,6 +1,8 @@
 package com.notesagent.api;
 
 import com.notesagent.study.StudyDataAccess;
+import com.notesagent.library.LibraryAccess;
+import com.notesagent.library.LibraryFiles;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -13,6 +15,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 
 @RestController
 @RequestMapping("/internal/study-data")
@@ -26,9 +30,43 @@ public class StudyDataController {
     public record NoteRead(@NotNull java.util.UUID noteId, @Min(0) Integer offset, @Size(max = 120) String focus) {}
     public record NoteReads(@NotNull @Size(min = 1, max = 3) java.util.List<@Valid NoteRead> notes) {}
     private final StudyDataAccess data;
+    private final LibraryAccess library;
 
-    public StudyDataController(StudyDataAccess data) {
+    public StudyDataController(StudyDataAccess data, LibraryAccess library) {
         this.data = data;
+        this.library = library;
+    }
+
+    public record LibraryRead(@NotNull java.util.UUID fileId, @Min(1) int page, @Min(1) @Max(6) int count) {}
+
+    @PostMapping("/library/attachments")
+    public java.util.List<LibraryFiles.File> libraryAttachments(@RequestHeader(LibraryAccess.HEADER) String capability) {
+        return library.attachments(capability);
+    }
+
+    @PostMapping("/library/search")
+    public java.util.List<LibraryFiles.Page> librarySearch(@RequestHeader(LibraryAccess.HEADER) String capability,
+                                                          @Valid @RequestBody Query query) {
+        return library.search(capability, query.text());
+    }
+
+    @PostMapping("/library/read")
+    public java.util.List<LibraryFiles.Page> libraryRead(@RequestHeader(LibraryAccess.HEADER) String capability,
+                                                        @Valid @RequestBody LibraryRead read) {
+        return library.read(capability, read.fileId(), read.page(), read.count());
+    }
+
+    @PostMapping("/library/image")
+    public ResponseEntity<byte[]> libraryImage(@RequestHeader(LibraryAccess.HEADER) String capability,
+                                               @Valid @RequestBody LibraryRead read) {
+        var content = library.renderSource(capability, read.fileId());
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(content.mime())).body(content.bytes());
+    }
+
+    @PostMapping("/library/document")
+    public java.util.List<LibraryFiles.DocumentPage> libraryDocument(@RequestHeader(LibraryAccess.HEADER) String capability,
+                                                                    @Valid @RequestBody LibraryRead read) {
+        return library.document(capability, read.fileId(), read.page());
     }
 
     @PostMapping("/prerequisite")

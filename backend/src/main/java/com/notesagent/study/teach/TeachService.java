@@ -3,6 +3,7 @@ package com.notesagent.study.teach;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
 import com.notesagent.audit.AuditPort;
+import com.notesagent.chat.DialogueService;
 import com.notesagent.goal.PlanPort;
 import com.notesagent.retrieval.Material;
 import com.notesagent.study.BudgetValidator;
@@ -15,6 +16,8 @@ import com.notesagent.terms.Term;
 import com.notesagent.terms.TermNameNormalizer;
 import com.notesagent.terms.TermRepository;
 import com.notesagent.tenant.TenantContext;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -89,21 +92,23 @@ public class TeachService {
         String termName = displayName(ownerId, termId);
         Term term = terms.findById(ownerId, termId)
                 .orElseThrow(() -> new ApiException(404, "TERM_NOT_FOUND", "术语不存在"));
-        var refs = materials.forQuery(termName, 3);
-        var anchors = remote == null ? List.<PlanPort.TermRef>of() : anchors(ownerId, termId, termName, null, refs);
-        var forbidden = remote == null ? List.<String>of() : forbiddenTerms(ownerId, termId, termName, null, refs);
+        var refs = remote == null ? materials.forQuery(termName, 3) : List.<Material>of();
+        var anchors = remote == null ? List.<PlanPort.TermRef>of() : anchors(ownerId, termId, termName, null);
+        var forbidden = remote == null ? List.<String>of() : forbiddenTerms(ownerId, termId, termName, null);
 
         String lastError = null;
         for (int attempt = 0; attempt <= MAX_KERNEL_RETRIES; attempt++) {
             ExplanationProposer.Proposal proposal =
                     remote == null ? proposer.propose(ownerId, termId, remaining, lastError, refs)
-                            : remote.propose(term, termName, remaining, lastError, refs, null, anchors, forbidden);
+                            : remote.propose(term, termName, remaining, lastError, null, anchors, forbidden,
+                                    null, null, null, ZoneOffset.UTC);
             try {
-                Map<String, Object> result = commit(ownerId, termId, proposal);
+                Map<String, Object> result = commit(ownerId, termId, proposal, null, null);
                 Map<String, Object> body = new LinkedHashMap<>(result);
                 body.put("agentAttempts", attempt + 1);
                 body.put("materials", materials.titles(refs));
-                body.put("materialReferences", materials.references(refs));
+                addReferences(body, proposal, refs);
+                if (proposal.usage() != null && proposal.usage().isArray()) body.put("usage", proposal.usage());
                 return body;
             } catch (ApiException e) {
                 if (isRetryable(e.code())) {
@@ -120,13 +125,19 @@ public class TeachService {
     // ---------- 流式（SSE） ----------
 
     public SseEmitter streamTeach(UUID termId, UUID conversationId) {
+        return streamTeach(termId, conversationId, null, ZoneOffset.UTC, false);
+    }
+
+    public SseEmitter streamTeach(UUID termId, UUID conversationId, DialogueService.NodeModel model, ZoneId zone,
+                                  boolean reteach) {
         final UUID ownerId = TenantContext.require();
         SseEmitter emitter = new SseEmitter(180_000L);
 
         executor.execute(() -> {
             TenantContext.set(ownerId);
             try {
-                streamTeachCore(ownerId, termId, conversationId, (name, data) -> sendEvent(emitter, name, data));
+                streamTeachCore(ownerId, termId, conversationId, model, zone, reteach,
+                        (name, data) -> sendEvent(emitter, name, data));
                 emitter.complete();
             } catch (Exception e) {
                 log.warn("流式讲解失败: {}", e.getMessage());
@@ -153,10 +164,11 @@ public class TeachService {
      * <p>事件序列：retry / done / audit / error。正文只随 done 发送。
      */
     public void streamTeachCore(UUID ownerId, UUID termId, TeachSink sink) {
-        streamTeachCore(ownerId, termId, null, sink);
+        streamTeachCore(ownerId, termId, null, null, ZoneOffset.UTC, false, sink);
     }
 
-    private void streamTeachCore(UUID ownerId, UUID termId, UUID conversationId, TeachSink sink) {
+    private void streamTeachCore(UUID ownerId, UUID termId, UUID conversationId,
+                                 DialogueService.NodeModel model, ZoneId zone, boolean reteach, TeachSink sink) {
         HttpTeachingClient remote = teachingClient.getIfAvailable();
         ExplanationProposer proposer = remote == null ? proposerProvider.getIfAvailable() : null;
         if (remote == null && proposer == null) {
@@ -172,7 +184,7 @@ public class TeachService {
             sink.send("error", Map.of("code", "TERM_NOT_FOUND", "message", "术语不存在"));
             return;
         }
-        if (!"queued".equals(status)) {
+        if (!(reteach ? "explained" : "queued").equals(status)) {
             sink.send("error", Map.of("code", "INVALID_TRANSITION",
                     "message", "只有待解释（queued）的术语可以讲解，当前状态: " + status));
             return;
@@ -181,12 +193,17 @@ public class TeachService {
         int remaining = remainingBudget(ownerId, termId);
         String name = displayName(ownerId, termId);
         Term term = terms.findById(ownerId, termId).orElseThrow();
-        var refs = materials.forQuery(name, 3, conversationId);
+        var refs = remote == null ? materials.forQuery(name, 3, conversationId) : List.<Material>of();
         var task = tasks.find(ownerId, conversationId, name);
         var understanding = remote == null ? null : nodeMemory.read(ownerId, conversationId, termId).understanding();
         var scene = scenes.activeKey(ownerId, conversationId, termId);
-        var anchors = remote == null ? List.<PlanPort.TermRef>of() : anchors(ownerId, termId, name, task, refs);
-        var forbidden = remote == null ? List.<String>of() : forbiddenTerms(ownerId, termId, name, task, refs);
+        var replacement = reteach ? steps.findOpen(ownerId, termId).orElse(null) : null;
+        if (reteach && (scene.isEmpty() || replacement == null)) {
+            sink.send("error", Map.of("code", "STUDY_STATE_CHANGED", "message", "当前学习节点已变化，请刷新后重试。"));
+            return;
+        }
+        var anchors = remote == null ? List.<PlanPort.TermRef>of() : anchors(ownerId, termId, name, task);
+        var forbidden = remote == null ? List.<String>of() : forbiddenTerms(ownerId, termId, name, task);
         String lastError = null;
         String lastCode = "AGENT_TEACH_FAILED";
         var usage = new java.util.ArrayList<com.fasterxml.jackson.databind.JsonNode>();
@@ -199,7 +216,11 @@ public class TeachService {
             try {
                 ExplanationProposer.Proposal proposal;
                 if (remote != null) {
-                    proposal = remote.propose(term, name, remaining, lastError, refs, task, anchors, forbidden, understanding);
+                    proposal = remote.propose(term, name, remaining, lastError, task, anchors, forbidden,
+                            understanding, conversationId, model, zone,
+                            stage -> sink.send("stage", Map.of("stage", stage)),
+                            delta -> sink.send(delta == null ? "preview-reset" : "delta",
+                                    delta == null ? Map.of() : Map.of("text", delta)));
                 } else {
                     String raw = proposer.streamPropose(ownerId, termId, remaining, lastError, refs, task);
                     var violations = proposer.validate(raw);
@@ -210,13 +231,14 @@ public class TeachService {
                     proposal = proposer.parseProposal(raw);
                 }
                 if (proposal.usage() != null && proposal.usage().isArray()) proposal.usage().forEach(usage::add);
-                Map<String, Object> result = commit(ownerId, termId, proposal);
+                Map<String, Object> result = commit(ownerId, termId, proposal, replacement,
+                        scene.map(TeachingSceneBridge.SceneKey::session).orElse(null));
                 scene.ifPresent(key -> scenes.save(key, new TeachingSceneBridge.Scene(proposal.explanation(), task)));
                 Map<String, Object> done = new LinkedHashMap<>(result);
                 done.put("status", "explained");
                 done.put("agentAttempts", attempt + 1);
                 done.put("materials", materials.titles(refs));
-                done.put("materialReferences", materials.references(refs));
+                addReferences(done, proposal, refs);
                 if (!usage.isEmpty()) done.put("usage", usage);
                 sink.send("done", done);
 
@@ -267,9 +289,8 @@ public class TeachService {
                 .toList();
     }
 
-    private List<PlanPort.TermRef> anchors(UUID ownerId, UUID termId, String name,
-                                         TeachingTask task, List<Material> refs) {
-        String context = contextKey(name, task, refs);
+    private List<PlanPort.TermRef> anchors(UUID ownerId, UUID termId, String name, TeachingTask task) {
+        String context = contextKey(name, task);
         return knownNames(ownerId).stream()
                 .filter(n -> !termId.equals(n.termId()))
                 .sorted(Comparator.comparing((TermRepository.UnconfirmedName n) -> !context.contains(n.nameKey()))
@@ -279,8 +300,8 @@ public class TeachService {
                 .toList();
     }
 
-    private List<String> forbiddenTerms(UUID ownerId, UUID termId, String name, TeachingTask task, List<Material> refs) {
-        String context = contextKey(name, task, refs);
+    private List<String> forbiddenTerms(UUID ownerId, UUID termId, String name, TeachingTask task) {
+        String context = contextKey(name, task);
         return terms.listAllNames(ownerId).stream()
                 .filter(n -> !termId.equals(n.termId()) && !"confirmed".equals(n.status())
                         && !"declared_known".equals(n.status()))
@@ -291,26 +312,45 @@ public class TeachService {
                 .toList();
     }
 
-    private String contextKey(String name, TeachingTask task, List<Material> refs) {
-        return TermNameNormalizer.key(name + " " + (task == null ? "" : task)
-                + " " + refs.stream().map(m -> m.source() + " " + m.text()).collect(Collectors.joining(" ")));
+    private String contextKey(String name, TeachingTask task) {
+        return TermNameNormalizer.key(name + " " + (task == null ? "" : task));
     }
 
-    private Map<String, Object> commit(UUID ownerId, UUID termId, ExplanationProposer.Proposal proposal) {
+    private void addReferences(Map<String, Object> result, ExplanationProposer.Proposal proposal,
+                               List<Material> refs) {
+        result.put("materialReferences", proposal.materialReferences() != null && proposal.materialReferences().isArray()
+                ? proposal.materialReferences() : materials.references(refs));
+        if (proposal.webReferences() != null && proposal.webReferences().isArray()) {
+            result.put("webReferences", proposal.webReferences());
+        }
+        if (proposal.libraryReferences() != null && proposal.libraryReferences().isArray()) {
+            result.put("libraryReferences", proposal.libraryReferences());
+        }
+        if (proposal.toolTrace() != null && proposal.toolTrace().isObject()) result.put("toolTrace", proposal.toolTrace());
+    }
+
+    private Map<String, Object> commit(UUID ownerId, UUID termId, ExplanationProposer.Proposal proposal,
+                                       StepRepository.OpenStep replacement, UUID sessionId) {
         var known = knownNames(ownerId).stream()
                 .map(TermRepository.UnconfirmedName::nameKey).collect(Collectors.toSet());
         List<ExplanationService.NewTerm> declared = proposal.newTerms().stream()
                 .filter(t -> !known.contains(TermNameNormalizer.key(t.name())))
                 .map(t -> new ExplanationService.NewTerm(t.name(), t.definition()))
                 .toList();
-        Map<String, Object> result =
-                explanations.explain(termId, null, proposal.explanation(), declared);
+        Map<String, Object> result = replacement == null
+                ? explanations.explain(termId, null, proposal.explanation(), declared)
+                : explanations.revise(termId, sessionId, proposal.explanation(), declared, replacement);
 
         Map<String, Object> body = new LinkedHashMap<>(result);
         body.put("status", "explained");
         body.put("explanation", proposal.explanation());
         var diagram = com.notesagent.study.TeachingDiagram.fromExplanation(proposal.explanation());
-        if (diagram != null) body.put("diagram", diagram);
+        if (diagram != null) {
+            if (proposal.usage() != null && !diagram.inline()) {
+                diagram = new com.notesagent.study.TeachingDiagram("", diagram.mechanismSteps(), "", true);
+            }
+            body.put("diagram", diagram);
+        }
         body.put("newTerms", declared.stream().map(ExplanationService.NewTerm::name).toList());
         return body;
     }

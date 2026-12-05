@@ -5,7 +5,9 @@ from app.contract import RecentTurn
 from app.dialogue import DialogueRequest, Discussion, NodeContext, respond
 from app.dialogue_memory import MemoryStoreError, prepare_node_memory
 from app.harness import Harness
+from app.prompts import NODE_VERSION, _read
 from app.provider import Completion
+from app.tool_harness import NoteData
 
 
 class Model:
@@ -20,20 +22,61 @@ class Model:
         return Completion(next(self.outputs))
 
 
-def decision(**changes):
-    return json.dumps({
-        "action": "answer", "scope": "continue", "situation": "工作后感到疲惫",
-        "tension": "怕硬撑，也怕停了回不来", "outcome": "判断什么时候可以休息",
-        "intent": "做出可执行的选择", "confusion": "如何重新开始",
-        "steps": ["区分限制", "确定回到任务的第一步"],
-        "focus": "用同一个晚间任务比较继续与暂停", "evidence": "停了回不来", **changes,
-    })
-
-
 def reply(change=None):
     return json.dumps({"answer": "先明确明天从哪里接上，再决定今天是否休息。",
                        "local": {"confusion": "复工时先做什么", "explanationTried": "用了列提纲的例子"},
                        "change": change})
+
+
+def test_note_destination_must_come_from_the_current_request():
+    request = DialogueRequest(text="把讲解记下来，放进自省笔记本",
+                              studyNode={"name": "重评", "phase": "explained", "canDraftCurrent": True})
+    tool = {"studyAction": "note_current", "evidence": "把讲解记下来"}
+    provider = Model([json.dumps({**tool, "notebookName": "其他笔记本"}),
+                      json.dumps({**tool, "notebookName": "自省"})])
+    result = respond(request, provider)
+    assert len(provider.inputs) == 2
+    assert result.studyAction == "note_current" and result.notebookName == "自省"
+
+
+def test_first_lesson_uses_node_model_context_and_note_tools_without_planning():
+    note_id = str(uuid4())
+    confirmed = {"content": "用计数器举例"}
+    recent_status = {"kind": "recent", "content": "这周晚间只有十五分钟", "observedOn": "2026-12-04"}
+    lesson = "先想象两个线程同时看到计数器为零。第一个线程写入后，第二个线程需要重新读取。"
+    default = Model([])
+    selected = Model([
+        json.dumps({"searchNotes": {"text": "计数器实验", "count": 2}}),
+        json.dumps({"explanation": lesson, "declaredTerms": []}),
+        json.dumps({"change": None, "answer": lesson, "declaredTerms": []}),
+    ])
+    harness = Harness(default, node_provider=selected)
+
+    def search(query):
+        assert query.text == "计数器实验"
+        return NoteData(materials=[{"source": "实验", "text": "记下每次更新前的值", "noteId": note_id}]), {"status": "ok"}
+
+    result = respond(DialogueRequest(
+        text="开始讲解原子更新", studyNode={"phase": "queued", "name": "原子更新"},
+        firstLesson={"revisionFeedback": "用白话重写"}, userMemory=[confirmed], recentStatus=[recent_status],
+    ), default, harness, note_search=search)
+
+    assert not default.inputs
+    assert [call.role for call in harness.invocations] == ["node", "node", "node"]
+    assert harness.invocations[-2].status == "invalid"
+    assert {call.prompt_version for call in harness.invocations} == {NODE_VERSION}
+    system, context = selected.inputs[-1]
+    chat = Model([reply()])
+    respond(DialogueRequest(text="计数器怎么工作？"), chat)
+    assert all(prompt == chat.inputs[0][0] for prompt, _ in selected.inputs)
+    assert chat.inputs[0][1]["task"]["action"] == "answer"
+    assert context["task"]["action"] == "first_lesson"
+    assert context["user_memory"] == [confirmed]
+    assert context["recent_status"] == [recent_status]
+    assert context["first_lesson"]["revisionFeedback"] == "用白话重写"
+    assert context["note_search"]["materials"][0]["noteId"] == note_id
+    assert result.answer == lesson and result.declaredTerms == []
+    assert result.materialReferences == [{"noteId": note_id, "title": "实验"}]
 
 
 def test_old_correction_is_compacted_and_recalled_without_sending_raw_history(monkeypatch):
@@ -97,35 +140,31 @@ def test_memory_store_failure_keeps_available_raw_history():
     assert trace["status"] == "degraded"
 
 
-def test_follow_up_that_changes_the_core_problem_reaches_planner_without_local_history():
+def test_follow_up_that_changes_the_core_problem_stays_with_node():
     previous = Discussion(originalQuestion="怎么把握放纵和放过的界限？",
                           situation="", tension="", outcome="", focus="判断该不该停")
-    provider = Model([reply({"kind": "core_confusion", "evidence": "停了回不来", "impact": "讨论恢复行动"}),
-                      decision()])
+    provider = Model([reply({"kind": "core_confusion", "evidence": "停了回不来", "impact": "讨论恢复行动"})])
     harness = Harness(provider)
     result = respond(DialogueRequest(text="我怕停了回不来", previous=previous,
                       recent=[RecentTurn(role="you", text="某一个节点上的小问题")],
                       nodeContext=NodeContext(confusion="只在节点使用的内容")), provider, harness)
     assert result.action == "reply"
     assert result.discussion.originalQuestion == previous.originalQuestion
-    assert result.discussion.focus == "用同一个晚间任务比较继续与暂停"
+    assert result.discussion.focus == "讨论恢复行动"
+    assert result.discussion.confusion == "停了回不来"
     assert result.resetNode
-    assert [item.role for item in harness.invocations] == ["node", "planner"]
+    assert [item.role for item in harness.invocations] == ["node"]
     assert provider.inputs[0][1]["local"]["confusion"] == "只在节点使用的内容"
-    planner_context = provider.inputs[1][1]
-    assert "local" not in planner_context
-    assert planner_context["recent"] == []
-    assert planner_context["text"] == "停了回不来"
 
 
-def test_saved_preferences_reach_both_agents_without_dialogue_history():
-    provider = Model([decision(evidence="应该休息"), reply()])
+def test_saved_preferences_reach_node_without_dialogue_history():
+    provider = Model([reply()])
     harness = Harness(provider)
     respond(DialogueRequest(text="我应该休息吗", learning_preferences={"structure": "先看知识地图"}),
             provider, harness)
-    assert [payload["learning_preferences"] for _, payload in provider.inputs] == [
-        {"structure": "先看知识地图"}, {"structure": "先看知识地图"},
-    ]
+    assert provider.inputs[0][1]["learning_preferences"] == {"structure": "先看知识地图"}
+    previous_system = _read("node-teaching-v1").rstrip() + "\n\n" + _read("dialogue-node-v20").rstrip()
+    assert provider.inputs[0][0].startswith(previous_system + "\n\n## 正式首讲与重讲")
     assert all(call.context["learning_preferences_applied"] for call in harness.invocations)
 
 
@@ -144,17 +183,15 @@ def test_local_question_stays_with_node_and_keeps_shared_intent_intact():
 def test_intent_versions_keep_route_progress_separate_from_user_corrections():
     opening_source, correction_source = uuid4(), uuid4()
     original_quote = "我想判断什么时候可以休息"
-    provider = Model([decision(evidence=original_quote), reply()])
+    provider = Model([reply()])
     opened = respond(DialogueRequest(text="沿着刚才的话继续聊",
                                      recent=[{"id": opening_source, "role": "you", "text": original_quote}]),
                      provider).discussion
-    assert opened.intentRevision.version == 1
-    assert opened.intentRevision.source_message_id == opening_source
-    assert provider.inputs[1][1]["discussion"]["intentRevision"]["version"] == 1
+    assert opened.intentRevision is None
+    assert provider.inputs[0][1]["discussion"]["intentRevision"] is None
 
     evidence = "我已经试过列提纲了"
-    provider = Model([reply({"kind": "progress", "evidence": evidence, "impact": "试下一个例子"}),
-                      decision(evidence=evidence, intent="规划器自行改了目标", focus="验证复工时间")])
+    provider = Model([reply({"kind": "progress", "evidence": evidence, "impact": "验证复工时间"})])
     progressed = respond(DialogueRequest(text=evidence, previous=opened), provider).discussion
     assert progressed.focus == "验证复工时间"
     assert progressed.intent == opened.intent
@@ -162,15 +199,14 @@ def test_intent_versions_keep_route_progress_separate_from_user_corrections():
     assert progressed.intentRevision == opened.intentRevision
 
     evidence = "我担心的是打断节奏，而不是怕休息"
-    provider = Model([reply({"kind": "tension", "evidence": evidence, "impact": "改用节奏判断"}),
-                      decision(evidence=evidence, tension="恢复精力与保护工作节奏", intent="仍不能改目标")])
+    provider = Model([reply({"kind": "tension", "evidence": evidence, "impact": "改用节奏判断"})])
     revised = respond(DialogueRequest(text=evidence, sourceMessageId=correction_source, previous=progressed),
                       provider).discussion
     assert revised.intent == opened.intent
-    assert revised.tension == "恢复精力与保护工作节奏"
+    assert revised.tension == evidence
     assert revised.evidence == evidence
-    assert revised.intentRevision.version == 2
-    assert revised.intentRevision.parent_id == opened.intentRevision.id
+    assert revised.intentRevision.version == 1
+    assert revised.intentRevision.parent_id is None
     assert revised.intentRevision.source_message_id == correction_source
 
 
@@ -183,39 +219,37 @@ def test_node_cannot_escalate_an_unverifiable_quote():
 
 
 def test_question_with_no_study_request_cannot_become_a_curriculum():
-    provider = Model([decision(action="study", evidence="放过和放纵"), reply()])
+    provider = Model([reply()])
     result = respond(DialogueRequest(text="放过和放纵怎么区分？"), provider)
     assert result.action == "reply"
-    assert len(provider.inputs) == 2
+    assert len(provider.inputs) == 1
 
 
 def test_repair_uses_one_trace_and_keeps_role_metadata():
-    provider = Model(["invalid", decision(evidence="应该休息吗"), reply()])
+    provider = Model(["invalid", reply()])
     harness = Harness(provider)
     result = respond(DialogueRequest(text="我应该休息吗"), provider, harness)
     assert result.action == "reply"
     assert [(item.role, item.attempt, item.status) for item in harness.invocations] == [
-        ("planner", 0, "invalid"), ("planner", 1, "ok"), ("node", 0, "ok")]
+        ("node", 0, "invalid"), ("node", 1, "ok")]
     assert harness.outcome == "opened"
 
 
-def test_ungrounded_planner_falls_back_to_node_without_manufacturing_a_shared_dilemma():
-    provider = Model([decision(), decision(), reply()])
+def test_ordinary_opening_does_not_manufacture_a_shared_dilemma():
+    provider = Model([reply()])
     harness = Harness(provider)
     result = respond(DialogueRequest(text="怎么分辨合理调整和逃避？"), provider, harness)
     assert result.action == "reply"
     assert result.discussion.tension == ""
-    assert harness.outcome == "planner_fallback"
-    assert [item.status for item in harness.invocations] == ["invalid", "invalid", "ok"]
+    assert harness.outcome == "opened"
+    assert [item.role for item in harness.invocations] == ["node"]
 
 
 def test_node_can_propose_study_without_a_fixed_phrase():
     text = "我每次看到锁和线程池都卡住，想从基础一路补上来"
     evidence = "想从基础一路补上来"
     provider = Model([
-        decision(evidence=evidence),
-        reply({"kind": "study", "evidence": evidence, "impact": "按顺序补齐 Java 并发前置"}),
-        decision(action="study", evidence=evidence, focus="Java 并发基础"),
+        reply({"kind": "study", "evidence": evidence, "impact": "按顺序补齐 Java 并发前置", "goal": "Java 并发基础"}),
     ])
     harness = Harness(provider)
     result = respond(DialogueRequest(text=text), provider, harness)
@@ -224,20 +258,33 @@ def test_node_can_propose_study_without_a_fixed_phrase():
     assert result.studyIntent.version == 1
     assert result.studyIntent.requestEvidence == evidence
     assert result.studyIntent.originalQuestion == text
-    assert [call.role for call in harness.invocations] == ["planner", "node", "planner"]
-    assert provider.inputs[2][1]["text"] == evidence
+    assert [call.role for call in harness.invocations] == ["node"]
 
 
-def test_study_proposal_can_be_declined_by_the_planner():
+def test_study_proposal_requires_a_goal():
     previous = Discussion(originalQuestion="线程和进程怎么区分？", situation="", tension="", outcome="")
     text = "教我为什么线程切换有开销"
     provider = Model([
         reply({"kind": "study", "evidence": text, "impact": "拟议线程基础"}),
-        decision(evidence=text),
     ])
     result = respond(DialogueRequest(text=text, previous=previous), provider)
     assert result.action == "reply"
     assert result.discussion == previous
+
+
+def test_active_learning_can_request_a_new_path_with_the_previous_goal():
+    evidence = "我想按读懂异步框架重排路线"
+    provider = Model([reply({"kind": "study", "evidence": evidence,
+                             "impact": "以读懂异步框架源码为目标", "goal": "异步框架原理"})])
+    request = DialogueRequest(text=evidence, studyNode={
+        "name": "线程", "phase": "explained",
+        "task": {"goal": "并发编程", "why": "", "focus": "", "nextUse": ""},
+    })
+    result = respond(request, provider)
+    assert result.action == "study"
+    assert result.goal == "异步框架原理"
+    assert result.studyIntent.previousGoal == "并发编程"
+    assert len(provider.inputs) == 1
 
 
 def test_discussion_closes_only_after_user_explicitly_says_it_is_resolved():
@@ -247,13 +294,13 @@ def test_discussion_closes_only_after_user_explicitly_says_it_is_resolved():
     assert result.discussion.resolved
     assert provider.inputs == []
 
-def test_both_agents_receive_long_history_by_token_budget(monkeypatch):
+def test_node_receives_long_history_by_token_budget(monkeypatch):
     from app import context_budget
 
     monkeypatch.setattr(context_budget, "_count", len)
     recent = [{"role": "you", "text": f"{i:04d} " + "a" * 9_000} for i in range(37)]
     request = DialogueRequest(text="我应该休息吗", recent=recent)
-    provider = Model([decision(evidence="应该休息吗"), reply()])
+    provider = Model([reply()])
     harness = Harness(provider)
     respond(request, provider, harness)
 

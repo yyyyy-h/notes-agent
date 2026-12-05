@@ -40,4 +40,8 @@ public interface NotePort {
     default Draft generate(UUID operationId, String termName, String explanation, List<String> anchors) {
         return generate(termName, explanation, anchors);
     }
+
+    default Draft generate(UUID ownerId, UUID operationId, String termName, String explanation, List<String> anchors) {
+        return generate(operationId, termName, explanation, anchors);
+    }
 }

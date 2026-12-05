@@ -33,8 +33,8 @@ class Reviewer:
 def test_evaluate_reports_planner_and_node_artifacts_and_grade_dimensions():
     result = evaluate(CASES[0], Subject(), Reviewer(), 1)
     assert result["structural_failures"] == []
-    assert result["joined_roles"] == ["planner", "node"]
-    assert set(result["artifacts"]) == set(STAGES) - {"node_with_stale_task"}
+    assert result["joined_roles"] == ["node"]
+    assert set(result["artifacts"]) == set(STAGES) - {"node_with_stale_task", "joined_planner"}
     for stage, grade in result["grades"].items():
         assert grade["total"] == 6
         assert set(grade["dimensions"]) == set(RUBRIC[STAGES[stage]])

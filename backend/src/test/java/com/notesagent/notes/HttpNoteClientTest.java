@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.notesagent.tenant.TenantContext;
+import com.notesagent.api.ApiException;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -43,10 +43,9 @@ class HttpNoteClientTest {
             }
         });
         server.start();
-        TenantContext.set(owner);
         try {
-            var client = new HttpNoteClient("http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
-            var draft = client.generate(operation, "线程", "讲解原文", List.of());
+            var client = new HttpNoteClient(org.mockito.Mockito.mock(com.notesagent.auth.AccountModelKeys.class), "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+            var draft = client.generate(owner, operation, "线程", "讲解原文", List.of());
             assertThat(authorization.get()).isEqualTo("Bearer test-token");
             assertThat(requestOwner.get()).isEqualTo(owner.toString());
             assertThat(request.get().path("request_id").asText()).isEqualTo(operation.toString());
@@ -54,10 +53,9 @@ class HttpNoteClientTest {
             assertThat(draft.usage().at("/0/tokens_in").asInt()).isEqualTo(160);
 
             responseId.set(UUID.randomUUID());
-            assertThatThrownBy(() -> client.generate(operation, "线程", "讲解原文", List.of()))
-                    .isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> client.generate(owner, operation, "线程", "讲解原文", List.of()))
+                    .isInstanceOf(ApiException.class).hasMessageContaining("笔记草稿未生成");
         } finally {
-            TenantContext.clear();
             server.stop(0);
         }
     }

@@ -177,7 +177,12 @@ def test_dialogue_traces_are_tenant_scoped_and_exclude_prompt_text(monkeypatch):
             if "上层规划 Agent" in system:
                 return Completion('{"action":"answer","scope":"new","situation":"","tension":"","outcome":"",'
                                   '"intent":"","confusion":"","steps":[],"focus":"给出判断","evidence":"私人问题"}', 3, 5)
-            return Completion('{"answer":"回答","local":{"confusion":"","explanationTried":""},"change":null}', 8, 13)
+            return Completion('{"change":null,"answer":"回答","local":{"confusion":"","explanationTried":""}}', 8, 13)
+
+        def stream_complete(self, system, prompt, on_delta):
+            reply = self.complete(system, prompt)
+            on_delta(reply.text)
+            return reply
 
     class Store:
         rows = {}
@@ -192,23 +197,28 @@ def test_dialogue_traces_are_tenant_scoped_and_exclude_prompt_text(monkeypatch):
             return self.rows.get((owner, request))
 
     monkeypatch.setenv("TEACHING_SCENE_TOKEN", "test-gateway-token")
-    monkeypatch.setattr(DeepSeekProvider, "from_env", lambda: Model())
+    monkeypatch.setattr(DeepSeekProvider, "complete", lambda self, system, prompt: Model().complete(system, prompt))
+    monkeypatch.setattr(DeepSeekProvider, "stream_complete",
+                        lambda self, system, prompt, on_delta: Model().stream_complete(system, prompt, on_delta))
     monkeypatch.setitem(app.dependency_overrides, require_store, Store)
     owner, other, request = (uuid4() for _ in range(3))
     url = "/internal/teaching/dialogue"
     headers = {"Authorization": "Bearer test-gateway-token", "X-Owner-Id": str(owner)}
     with TestClient(app) as client:
         assert client.post(url, json={"text": "私人问题"}).status_code == 401
+        assert client.post(url, headers=headers, json={"text": "私人问题"}).status_code == 403
+        assert client.post(f"{url}/stream", headers=headers, json={"text": "私人问题"}).status_code == 403
+        headers.update({"X-Account-DeepSeek-Key": "fixture-deepseek-key", "X-Account-DeepSeek-Model": "deepseek-flash"})
         assert client.post(url, headers=headers, json={"text": "私人问题", "requestId": str(request)}).status_code == 200
         trace = client.get(f"{url}/traces/{request}", headers=headers)
         assert trace.status_code == 200
-        assert [item["role"] for item in trace.json()["invocations"]] == ["planner", "node"]
+        assert [item["role"] for item in trace.json()["invocations"]] == ["node"]
         assert "私人问题" not in trace.text
         assert client.get(f"{url}/traces/{request}", headers={**headers, "X-Owner-Id": str(other)}).status_code == 404
 
         stream = client.post(f"{url}/stream", headers=headers, json={"text": "私人问题"})
         assert stream.status_code == 200
-        planner, node, done = map(json.loads, stream.text.splitlines())
-        assert planner == {"stage": "planner"}
+        node, delta, done = map(json.loads, stream.text.splitlines())
+        assert delta == {"delta": "回答"}
         assert node == {"stage": "node"}
         assert done["result"]["answer"] == "回答"

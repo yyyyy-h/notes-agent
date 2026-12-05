@@ -39,9 +39,10 @@ public class ExplanationProposer {
     private static final Logger log = LoggerFactory.getLogger(ExplanationProposer.class);
 
     /** 提案：讲解文本 + 声明引入的新术语。 */
-    public record Proposal(String explanation, List<DeclaredTerm> newTerms, com.fasterxml.jackson.databind.JsonNode usage) {
+    public record Proposal(String explanation, List<DeclaredTerm> newTerms, JsonNode usage,
+                           JsonNode materialReferences, JsonNode webReferences, JsonNode toolTrace, JsonNode libraryReferences) {
         public Proposal(String explanation, List<DeclaredTerm> newTerms) {
-            this(explanation, newTerms, null);
+            this(explanation, newTerms, null, null, null, null, null);
         }
     }
 

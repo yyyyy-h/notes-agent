@@ -5,15 +5,59 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 import json
 import os
-from typing import Literal
+from typing import Literal, Sequence
 
 from pydantic import BaseModel, Field, StrictInt
 
-from .dialogue import Decision, Discussion, NodeReply, _node, _plan, respond
+from .contract import LearningPreferences, RecentTurn
+from .dialogue import Discussion, NodeReply, PlanChange, PlanStep, _node, respond
 from .dialogue_quality_cases import CASES, Case
 from .harness import Harness
 from .provider import DeepSeekProvider, LlmProvider, LlmUnavailable
 from .service import _extract_json
+
+class Decision(BaseModel):
+    action: Literal["answer", "clarify", "study"]
+    scope: Literal["continue", "new"]
+    situation: str = Field(max_length=300)
+    tension: str = Field(max_length=300)
+    outcome: str = Field(max_length=300)
+    focus: str = Field(min_length=1, max_length=400)
+    evidence: str = Field(max_length=200)
+    intent: str = Field(max_length=300)
+    confusion: str = Field(max_length=300)
+    steps: list[PlanStep] = Field(max_length=4)
+
+
+# The former dialogue planner is kept for offline comparison.
+def _legacy_plan(harness: Harness, previous: Discussion | None, text: str,
+          recent: Sequence[RecentTurn] = (), change: PlanChange | None = None,
+          preferences: LearningPreferences | None = None, user_memory: Sequence[dict] = (),
+          recent_status: Sequence[dict] = ()) -> Decision | None:
+    context = {"text": text, "previous": previous.model_dump(mode="json") if previous else None,
+               "recent": [turn.model_dump(exclude={"id"}) for turn in recent],
+               "change": change.model_dump() if change else None}
+    if preferences:
+        context["learning_preferences"] = preferences.model_dump(exclude_defaults=True)
+    if user_memory:
+        context["user_memory"] = user_memory
+    if recent_status:
+        context["recent_status"] = recent_status
+    sources = [text, *(turn.text for turn in recent if turn.role == "you")]
+
+    def parse(raw):
+        decision = Decision.model_validate(_extract_json(raw))
+        evidence = decision.evidence.strip()
+        if not evidence or not any(evidence in source for source in sources):
+            raise ValueError("Missing learner evidence")
+        return decision
+
+    try:
+        return harness.invoke("planner", "dialogue-planner-v6", context, parse)
+    except (ValueError, LlmUnavailable):
+        harness.outcome = "planner_fallback"
+        return None
+
 
 RUBRIC = {
     "planner": {
@@ -52,13 +96,10 @@ class ObservedHarness(Harness):
     """Capture validated artifacts in this offline run only."""
     def __init__(self, provider: LlmProvider):
         super().__init__(provider)
-        self.decisions: list[Decision] = []
         self.node_reply: NodeReply | None = None
 
     def invoke(self, role, version, context, parse, *, memory_trace=None):
         artifact = super().invoke(role, version, context, parse, memory_trace=memory_trace)
-        if isinstance(artifact, Decision):
-            self.decisions.append(artifact)
         if isinstance(artifact, NodeReply):
             self.node_reply = artifact
         return artifact
@@ -112,7 +153,7 @@ def evaluate(case: Case, model: LlmProvider, judge: LlmProvider, repeat: int) ->
 
     if not case.previous or case.change:
         planner_input = case.change.evidence if case.change else case.text
-        artifacts["planner_only"] = _plan(Harness(model), case.previous, planner_input,
+        artifacts["planner_only"] = _legacy_plan(Harness(model), case.previous, planner_input,
                                           () if case.change else case.recent, case.change)
         if artifacts["planner_only"] is None:
             unavailable["planner_only"] = "未得到有效决策"
@@ -142,10 +183,8 @@ def evaluate(case: Case, model: LlmProvider, judge: LlmProvider, repeat: int) ->
     except (ValueError, LlmUnavailable):
         unavailable["joined_node"] = "未得到有效答复"
         structural_failures.append("joined:unavailable")
-    artifacts["joined_planner"] = harness.decisions[-1] if harness.decisions else None
+    artifacts["joined_planner"] = None
     artifacts["joined_node"] = harness.node_reply
-    if case.expected_outcome != "local" and artifacts["joined_planner"] is None:
-        unavailable["joined_planner"] = "未得到计划"
     for stage in ("node_with_gold", "node_with_stale_task", "joined_node"):
         node = artifacts[stage]
         if node is None:

@@ -70,12 +70,10 @@ describe('CSS 不变量', () => {
 });
 
 describe('导航不变量', () => {
-  it('蓝色主题的当前对话由整行提供深色背景，标题和删除按钮使用透明背景', () => {
-    const active = ":root[data-theme='blue'] .conv-list li.active";
-    expect(rule(active)).toContain('background: #20477e');
-    const controls = rule(`${active} :is(.conv-item, .conv-delete)`);
-    expect(controls).toContain('background: transparent');
-    expect(controls).toContain('color: var(--accent-ink)');
+  it('当前对话整行使用浅色强调底，标题和删除按钮透出同一背景', () => {
+    expect(rule('.conv-list li.active')).toContain('background: var(--accent-weak)');
+    expect(rule('.conv-item')).toContain('background: transparent');
+    expect(rule('.conv-delete')).toContain('background: transparent');
   });
 
   it('rail 常驻 64px，且知识库入口只在 rail 里（对话侧栏不再重复）', () => {

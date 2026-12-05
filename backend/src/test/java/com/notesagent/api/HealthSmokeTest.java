@@ -2,6 +2,7 @@ package com.notesagent.api;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.forwardedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.notesagent.support.PostgresTestContainer;
@@ -54,5 +55,16 @@ class HealthSmokeTest {
     @DisplayName("未暴露的 Actuator 端点必须不可访问（最小暴露面）")
     void unexposedActuatorEndpointShouldBeUnavailable() throws Exception {
         mockMvc.perform(get("/actuator/env")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void servesClientRoutesWithoutCatchingMissingApiOrStaticResources() throws Exception {
+        for (String path : java.util.List.of("/chat", "/chat/5d03c871-2265-490a-9e0e-d2c40740803c",
+                "/notes", "/notes/57472d04-2d4a-4b4d-96d2-c36974f9233d/", "/graph", "/review", "/terms")) {
+            mockMvc.perform(get(path)).andExpect(status().isOk()).andExpect(forwardedUrl("/index.html"));
+        }
+        mockMvc.perform(get("/api/not-a-real-endpoint")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/assets/missing.js")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/notes/missing.js")).andExpect(status().isNotFound());
     }
 }

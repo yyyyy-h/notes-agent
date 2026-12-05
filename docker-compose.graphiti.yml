@@ -1,0 +1,30 @@
+services:
+  profile-graph:
+    image: neo4j:5.26
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/${PROFILE_GRAPH_PASSWORD:?Set PROFILE_GRAPH_PASSWORD in the compose environment}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 128m
+    volumes:
+      - profilegraphdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#neo4j/}\" 'RETURN 1' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  agent:
+    environment:
+      PROFILE_GRAPH_URI: bolt://profile-graph:7687
+      PROFILE_GRAPH_PASSWORD: ${PROFILE_GRAPH_PASSWORD:?Set PROFILE_GRAPH_PASSWORD in the compose environment}
+      PROFILE_GRAPH_EMBEDDING_DIM: ${PROFILE_GRAPH_EMBEDDING_DIM:-1024}
+      GRAPHITI_TELEMETRY_ENABLED: 'false'
+
+  backend:
+    environment:
+      PROFILE_GRAPH_ENABLED: 'true'
+
+volumes:
+  profilegraphdata:

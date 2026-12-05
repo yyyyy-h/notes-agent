@@ -1,20 +1,19 @@
 import { useEffect, useState, type ReactNode, type Ref } from 'react';
+import { LogOut, PanelLeftClose, PanelLeftOpen, Plus, Trash2, UserRound } from 'lucide-react';
 import type { Conversation } from '../api/client';
+import { WorkspaceAppearance, WorkspaceMark } from '../components/AppRail';
 
-export function ConversationSidebarToggle({ expanded, onClick, ref }: {
+export function ConversationSidebarToggle({ expanded, onClick, ref, label: customLabel }: {
   expanded: boolean;
   onClick: () => void;
-  ref: Ref<HTMLButtonElement>;
+  ref?: Ref<HTMLButtonElement>;
+  label?: string;
 }) {
-  const label = expanded ? '收起对话边栏' : '展开对话边栏';
+  const label = customLabel ?? (expanded ? '收起对话边栏' : '展开对话边栏');
   return (
     <button type="button" className="conversation-toggle" aria-expanded={expanded}
             aria-controls="conversation-sidebar" aria-label={label} title={label} onClick={onClick} ref={ref}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65"
-           strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
-        <path d="M9 5v14" />
-      </svg>
+      {expanded ? <PanelLeftClose strokeWidth={1.6} aria-hidden="true" /> : <PanelLeftOpen strokeWidth={1.6} aria-hidden="true" />}
     </button>
   );
 }
@@ -32,6 +31,10 @@ export default function ConversationSidebar({
   visible,
   mobileOpen,
   headerAction,
+  navigation,
+  username,
+  onAccount,
+  onLogout,
   onSelect,
   onNew,
   onDelete,
@@ -42,6 +45,10 @@ export default function ConversationSidebar({
   visible: boolean;
   mobileOpen: boolean;
   headerAction?: ReactNode;
+  navigation?: ReactNode;
+  username?: string;
+  onAccount?: () => void;
+  onLogout?: () => void;
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete: (id: string) => void;
@@ -77,14 +84,17 @@ export default function ConversationSidebar({
            inert={!visible} aria-hidden={!visible} aria-label="学习对话">
       <div className="sidebar-content">
         <div className="sidebar-heading">
-          <h2>学习对话</h2>
+          <div className="flex min-w-0 items-center gap-2.5"><WorkspaceMark /><strong className="text-sm">A-sage</strong></div>
           {headerAction}
         </div>
         <button className="new-chat" disabled={busy} onClick={onNew}>
-          + 新对话
+          <Plus size={17} strokeWidth={1.7} aria-hidden="true" /> 新对话
         </button>
 
+        <div className="workspace-sidebar-scroll">
+        {navigation}
         <div className="conv-list">
+          <h2>对话记录</h2>
           {conversations.length === 0 && <p className="conv-empty">还没有对话</p>}
           {groups.map((group, index) => group.length > 0 && (
             <section key={groupLabels[index]} className="conv-group">
@@ -96,9 +106,9 @@ export default function ConversationSidebar({
                             onClick={() => onSelect(c.id)} title={c.title}>
                       <span className="conv-title">{c.title}</span>
                     </button>
-                    <button className="conv-delete" title="删除这个对话" disabled={busy}
+                    <button className="conv-delete" title="删除这个对话" aria-label={`删除「${c.title}」`} disabled={busy}
                             onClick={() => onDelete(c.id)}>
-                      ×
+                      <Trash2 size={14} strokeWidth={1.55} aria-hidden="true" />
                     </button>
                   </li>
                 ))}
@@ -106,6 +116,20 @@ export default function ConversationSidebar({
             </section>
           ))}
         </div>
+        </div>
+        {onLogout && <div className="workspace-account">
+          <button type="button" className="workspace-account-trigger" onClick={onAccount} aria-haspopup="dialog"
+            aria-label="用户中心" title="用户中心">
+            <span className="workspace-account-avatar" aria-hidden="true">
+              {username ? Array.from(username)[0]?.toUpperCase() : <UserRound size={15} strokeWidth={1.6} />}
+            </span>
+            <span className="min-w-0 truncate text-sm">{username || '账户'}</span>
+          </button>
+          <WorkspaceAppearance />
+          <button type="button" className="workspace-icon-button" title="退出登录" aria-label="退出登录" onClick={onLogout}>
+            <LogOut size={16} strokeWidth={1.65} aria-hidden="true" />
+          </button>
+        </div>}
       </div>
     </aside>
   );

@@ -55,6 +55,8 @@ class LearningIntent(BaseModel):
     outcome: str = Field(default="", max_length=300)
     evidence: str = Field(default="", max_length=200)
     requestEvidence: str = Field(max_length=200)
+    previousGoal: str | None = Field(default=None, max_length=200)
+    previousIntent: str | None = Field(default=None, max_length=300)
     revisionId: uuid.UUID | None = None
     sourceMessageId: uuid.UUID | None = None
     version: int | None = Field(default=None, ge=1)
@@ -129,9 +131,10 @@ class PlanningEvidence(BaseModel):
 
 
 class UserMemoryFact(BaseModel):
-    kind: Literal["preference", "constraint", "interest", "tendency"]
+    kind: Literal["preference", "constraint", "interest", "tendency", "recent"]
     content: str = Field(min_length=1, max_length=500)
     observedOn: str
+    expiresOn: str | None = None
     noteId: uuid.UUID | None = None
     noteTitle: str | None = None
 
@@ -149,6 +152,7 @@ class Facts(BaseModel):
     learning_intent: LearningIntent | None = None
     learning_preferences: LearningPreferences | None = None
     user_memory: list[UserMemoryFact] = Field(default_factory=list, max_length=40)
+    recent_status: list[UserMemoryFact] = Field(default_factory=list, max_length=8)
     node_understanding: NodeUnderstanding | None = None
     return_point: ReturnPoint | None = None
     planning_evidence: PlanningEvidence | None = None

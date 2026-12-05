@@ -101,6 +101,8 @@
         "outcome": { "type": "string", "maxLength": 300 },
         "evidence": { "type": "string", "maxLength": 200 },
         "requestEvidence": { "type": "string", "maxLength": 200 },
+        "previousGoal": { "type": ["string", "null"], "maxLength": 200 },
+        "previousIntent": { "type": ["string", "null"], "maxLength": 300 },
         "revisionId": { "type": ["string", "null"], "format": "uuid" },
         "sourceMessageId": { "type": ["string", "null"], "format": "uuid" },
         "version": { "type": ["integer", "null"], "minimum": 1 }
@@ -211,6 +213,21 @@
               "kind": { "enum": ["preference", "constraint", "interest", "tendency"] },
               "content": { "type": "string", "minLength": 1, "maxLength": 500 },
               "observedOn": { "type": "string" },
+              "noteId": { "type": ["string", "null"], "format": "uuid" },
+              "noteTitle": { "type": ["string", "null"] }
+            },
+            "additionalProperties": false
+          }
+        },
+        "recent_status": {
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "required": ["kind", "content", "observedOn"],
+            "properties": {
+              "kind": { "const": "recent" },
+              "content": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "observedOn": { "type": "string" },
+              "expiresOn": { "type": ["string", "null"] },
               "noteId": { "type": ["string", "null"], "format": "uuid" },
               "noteTitle": { "type": ["string", "null"] }
             },

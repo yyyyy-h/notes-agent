@@ -68,11 +68,20 @@ public class StepRepository {
     /** 在已有段上追加讲解内容与新增术语（重试不重置预算）。 */
     public void appendToStep(UUID ownerId, UUID stepId, String text, int newTermCount,
                              List<UUID> newTermIds) {
+        updateStep(ownerId, stepId, "\n\n" + text, newTermCount, newTermIds, true);
+    }
+
+    public void replaceExplanation(UUID ownerId, UUID stepId, String text, int newTermCount, List<UUID> newTermIds) {
+        updateStep(ownerId, stepId, text, newTermCount, newTermIds, false);
+    }
+
+    private void updateStep(UUID ownerId, UUID stepId, String text, int newTermCount,
+                            List<UUID> newTermIds, boolean append) {
         tenantJdbc.inTenant(ownerId, jdbc -> {
             jdbc.update(
-                    "update app.session_steps set explanation_text = explanation_text || ? , "
+                    "update app.session_steps set explanation_text = " + (append ? "explanation_text || ?" : "?") + ", "
                             + "new_term_count = ? where id = ? and owner_id = ?",
-                    "\n\n" + text, newTermCount, stepId, ownerId);
+                    text, newTermCount, stepId, ownerId);
             for (UUID termId : newTermIds) {
                 jdbc.update("insert into app.session_step_new_terms (step_id, term_id) "
                         + "values (?, ?) on conflict do nothing", stepId, termId);

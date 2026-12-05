@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SlidersHorizontal, Trash2 } from 'lucide-react';
 import { getToken, setToken, type Conversation } from './api/client';
 import {
   createConversation,
   deleteConversation,
+  getCurrentUser,
   listConversations,
 } from './api/client';
 import ChatView from './views/ChatView';
 import LearningPreferencesDialog from './components/LearningPreferencesDialog';
-import UserMemoryDialog from './components/UserMemoryDialog';
-import AppRail, { type RailView } from './components/AppRail';
+import ProfileView from './views/ProfileView';
+import AccountCenter from './components/AccountCenter';
+import AppRail, { WorkspaceLinks, type RailView } from './components/AppRail';
 import ConversationSidebar, { ConversationSidebarToggle } from './views/ConversationSidebar';
 import DashboardView from './views/DashboardView';
 import LoginView from './views/LoginView';
 import GraphView from './views/GraphView';
 import NotesView from './views/NotesView';
+import LibraryView from './views/LibraryView';
 import ReviewView from './views/ReviewView';
+import { readRoute, routePath, type AppRoute } from './routes';
 
 const ACTIVE_CONVERSATION_KEY = 'notes-agent.activeConversation';
 const SIDEBAR_KEY = 'notes-agent.conversationSidebarCollapsed';
@@ -27,11 +32,17 @@ const MOBILE_LAYOUT = '(max-width: 720px)';
  */
 export default function App() {
   const [showPreferences, setShowPreferences] = useState(false);
-  const [showMemory, setShowMemory] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
   const [loggedIn, setLoggedIn] = useState(getToken() !== null);
-  const [view, setView] = useState<RailView>('chat');
+  const [username, setUsername] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const [route, setRoute] = useState(readRoute);
+  const { view, id: routeId } = route;
+  const currentId = view === 'chat' ? routeId : null;
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [currentId, setCurrentId] = useState<string | null>(null);
+  const [conversationsReady, setConversationsReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const submittedTurns = useRef(new Set<string>());
   const [showConversations, setShowConversations] = useState(false);
@@ -46,7 +57,33 @@ export default function App() {
   const sidebarVisible = mobileLayout ? showConversations : !sidebarCollapsed;
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const moveToggleFocus = useRef(false);
-  const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = deleteDialog.current;
+    if (!deleteTarget || !dialog) return;
+    if (dialog.showModal) dialog.showModal();
+    else dialog.open = true;
+    return () => dialog.close?.();
+  }, [deleteTarget]);
+
+  const navigate = useCallback((next: AppRoute, replace = false) => {
+    const path = routePath(next);
+    if (window.location.pathname + window.location.search === path) return;
+    if (replace) window.history.replaceState(null, '', path);
+    else window.history.pushState(null, '', path);
+    setRoute(next);
+    setShowConversations(false);
+  }, []);
+
+  useEffect(() => {
+    function restoreRoute() {
+      setRoute(readRoute());
+      setShowConversations(false);
+      setShowPreferences(false);
+    }
+    window.addEventListener('popstate', restoreRoute);
+    return () => window.removeEventListener('popstate', restoreRoute);
+  }, []);
 
   useEffect(() => {
     const media = window.matchMedia?.(MOBILE_LAYOUT);
@@ -83,28 +120,35 @@ export default function App() {
     return result.items;
   }, []);
 
-  // 登录后加载对话；没有就建一个空的
   useEffect(() => {
-    if (!loggedIn) {
+    if (!loggedIn) return;
+    let active = true;
+    void getCurrentUser().then((user) => { if (active) setUsername(user.username); }).catch(() => undefined);
+    void listConversations().then(({ items }) => {
+      if (!active) return;
+      setConversations(items);
+      setConversationsReady(true);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [loggedIn]);
+
+  useEffect(() => {
+    if (!loggedIn || !conversationsReady || view !== 'chat' || currentId !== null) return;
+    const savedId = sessionStorage.getItem(ACTIVE_CONVERSATION_KEY);
+    const fallback = conversations.find((item) => item.id === savedId) ?? conversations[0];
+    if (fallback) {
+      navigate({ view: 'chat', id: fallback.id }, true);
       return;
     }
-    void (async () => {
-      try {
-        const items = await reload();
-        if (items.length > 0) {
-          const savedId = sessionStorage.getItem(ACTIVE_CONVERSATION_KEY);
-          setCurrentId(items.find((item) => item.id === savedId)?.id ?? items[0].id);
-        } else {
-          const created = await createConversation();
-          setCurrentId(created.id);
-          await reload();
-        }
-      } catch {
-        // 拉不到对话不应该阻塞聊天（例如接口暂时不可用）
-        setCurrentId(null);
-      }
-    })();
-  }, [loggedIn, reload]);
+    let active = true;
+    void createConversation().then((created) => {
+      const current = readRoute();
+      if (active && current.view === 'chat' && current.id === null) navigate({ view: 'chat', id: created.id }, true);
+      if (getToken() === null) return;
+      void reload().catch(() => undefined);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [loggedIn, conversationsReady, view, currentId, conversations, navigate, reload]);
 
   useEffect(() => {
     if (loggedIn && currentId !== null) {
@@ -114,19 +158,18 @@ export default function App() {
 
   async function studyExcerpt(noteId: string, excerpt: string) {
     const created = await createConversation(undefined, { noteId, excerpt });
-    setCurrentId(created.id);
-    setView('chat');
+    const current = readRoute();
+    if (current.view === 'notes' && current.id === noteId) navigate({ view: 'chat', id: created.id });
     void reload().catch(() => undefined);
   }
 
   async function newConversation() {
     setBusy(true);
+    const startPath = window.location.pathname;
     try {
       const created = await createConversation();
       await reload();
-      setCurrentId(created.id);
-      setShowConversations(false);
-      setView('chat');
+      if (window.location.pathname === startPath) navigate({ view: 'chat', id: created.id });
     } finally {
       setBusy(false);
     }
@@ -136,17 +179,13 @@ export default function App() {
     setBusy(true);
     try {
       await deleteConversation(id);
+      setDeleteTarget(null);
       const items = await reload();
-      if (id === currentId) {
-        setCurrentId(items.length > 0 ? items[0].id : null);
-        if (items.length === 0) {
-          const created = await createConversation();
-          setCurrentId(created.id);
-          await reload();
-        }
-      }
+      if (sessionStorage.getItem(ACTIVE_CONVERSATION_KEY) === id) sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
+      const current = readRoute();
+      if (current.view === 'chat' && current.id === id) navigate({ view: 'chat', id: items[0]?.id ?? null }, true);
     } catch {
-      // 忽略：UI 不因删除失败而崩
+      setDeleteError('删除失败，请稍后重试');
     } finally {
       setBusy(false);
     }
@@ -155,28 +194,44 @@ export default function App() {
   function logout() {
     setToken(null);
     sessionStorage.removeItem(ACTIVE_CONVERSATION_KEY);
-    setCurrentId(null);
+    setConversations([]);
+    setConversationsReady(false);
+    setShowPreferences(false);
+    setShowAccount(false);
+    setUsername('');
+    setDeleteTarget(null);
+    submittedTurns.current.clear();
     setLoggedIn(false);
   }
 
+  function selectView(next: RailView) {
+    setShowConversations(false);
+    if (next === view) return;
+    const savedId = next === 'chat' ? sessionStorage.getItem(ACTIVE_CONVERSATION_KEY) : null;
+    const lastChat = next === 'chat' ? conversations.find((item) => item.id === savedId) ?? conversations[0] : null;
+    navigate({ view: next, id: lastChat?.id ?? null });
+  }
+
+  function openNote(id: string | null, replace = false, expectedId?: string | null) {
+    const current = readRoute();
+    if (expectedId !== undefined && (current.view !== 'notes' || current.id !== expectedId)) return;
+    navigate({ view: 'notes', id }, replace);
+  }
+
   if (!loggedIn) {
-    return <LoginView onLoggedIn={() => setLoggedIn(true)} />;
+    return <LoginView onLoggedIn={(name) => { setUsername(name); setLoggedIn(true); }} />;
   }
 
   return (
-    <div className="shell">
+    <div className="shell workspace-shell flex h-dvh overflow-hidden">
       {showPreferences && <LearningPreferencesDialog onClose={() => setShowPreferences(false)} />}
-      {showMemory && <UserMemoryDialog onClose={() => setShowMemory(false)}
-        onOpenNote={(id) => { setShowMemory(false); setOpeningNoteId(id); setView('notes'); }}
-        onOpenConversation={(id) => { setShowMemory(false); setCurrentId(id); setView('chat'); }} />}
-      {/* 一级导航：知识库入口只在这里，不在对话侧栏、也不在页面右上角 */}
-      <AppRail view={view} onChange={(next) => {
-        setShowConversations(false);
-        if (next !== 'notes') {
-          setOpeningNoteId(null);
-        }
-        setView(next);
-      }} />
+      {showAccount && <AccountCenter username={username} onClose={() => setShowAccount(false)}
+        onProfile={() => { setShowAccount(false); selectView('profile'); }} />}
+      {(view !== 'chat' || !sidebarVisible) && <AppRail view={view} onChange={selectView} onAccount={() => setShowAccount(true)} />}
+      {view === 'chat' && mobileLayout && showConversations && (
+        <button type="button" className="workspace-sidebar-scrim" aria-label="关闭侧边栏"
+          onClick={() => setShowConversations(false)} />
+      )}
 
       {/* 侧栏是"上下文相关"的：聊天时是对话列表，其它视图不占位 */}
       {view === 'chat' && (
@@ -185,32 +240,41 @@ export default function App() {
           currentId={currentId}
           visible={sidebarVisible}
           mobileOpen={mobileLayout && showConversations}
-          headerAction={!mobileLayout && sidebarVisible && (
-            <ConversationSidebarToggle ref={sidebarToggle} expanded onClick={toggleSidebar} />
+          headerAction={sidebarVisible && (
+            <ConversationSidebarToggle ref={mobileLayout ? undefined : sidebarToggle}
+              label={mobileLayout ? '关闭导航面板' : undefined} expanded onClick={toggleSidebar} />
           )}
+          navigation={sidebarVisible && <WorkspaceLinks view={view} onChange={selectView} />}
+          username={username}
+          onAccount={() => setShowAccount(true)}
+          onLogout={logout}
           onSelect={(id) => {
-            setCurrentId(id);
             setShowConversations(false);
-            setView('chat');
+            navigate({ view: 'chat', id });
           }}
           onNew={() => void newConversation()}
-          onDelete={(id) => void removeConversation(id)}
+          onDelete={(id) => { setDeleteError(''); setDeleteTarget(id); }}
           busy={busy}
         />
       )}
 
       <div className={`main-pane ${view === 'chat' ? '' : 'main-pane-scroll'}`}>
-        {view !== 'chat' && (
+        {view !== 'chat' && view !== 'notes' && view !== 'library' && view !== 'profile' && (
           <div className="topbar"><button className="ghost" onClick={logout}>退出登录</button></div>
         )}
         {view === 'terms' ? (
           <DashboardView />
         ) : view === 'notes' ? (
-          <NotesView key={openingNoteId ?? 'notes'} initialNoteId={openingNoteId} onStudyExcerpt={studyExcerpt} />
+          <NotesView selectedId={routeId} onSelectNote={openNote} onStudyExcerpt={studyExcerpt} onLogout={logout} />
+        ) : view === 'library' ? (
+          <LibraryView id={routeId} page={route.page ?? 1} folder={route.folder ?? 'all'}
+            onSelect={(id, page, folder) => navigate({ view: 'library', id, page, folder })} onLogout={logout} />
         ) : view === 'graph' ? (
           <GraphView />
         ) : view === 'review' ? (
           <ReviewView />
+        ) : view === 'profile' ? (
+          <ProfileView onOpenNote={openNote} onOpenConversation={(id) => navigate({ view: 'chat', id })} onLogout={logout} />
         ) : (
           <ChatView
             key={currentId ?? 'none'}
@@ -222,19 +286,33 @@ export default function App() {
             )}
             headerActions={(
               <>
-                <button className="ghost" onClick={() => setShowPreferences(true)}>学习偏好</button>
-                <button className="ghost" onClick={() => setShowMemory(true)}>Agent 记忆</button>
-                <button className="ghost" onClick={logout}>退出登录</button>
+                <button type="button" className="workspace-icon-button" aria-label="学习偏好" title="学习偏好"
+                  onClick={() => setShowPreferences(true)}><SlidersHorizontal size={17} strokeWidth={1.6} aria-hidden="true" /></button>
+                <button type="button" className="workspace-icon-button" aria-label="删除当前对话" title="删除当前对话"
+                  disabled={!currentId || busy} onClick={() => { setDeleteError(''); setDeleteTarget(currentId); }}>
+                  <Trash2 size={17} strokeWidth={1.6} aria-hidden="true" />
+                </button>
+                {!sidebarVisible && <button type="button" className="ghost workspace-compact-logout" onClick={logout}>退出登录</button>}
               </>
             )}
             onConversationTouched={() => void reload().catch(() => undefined)}
-            onOpenNote={(id) => {
-              setOpeningNoteId(id);
-              setView('notes');
-            }}
+            onOpenNote={openNote}
+            onOpenLibrary={(id, page) => navigate({ view: 'library', id, page })}
           />
         )}
       </div>
+      {deleteTarget && (
+          <dialog ref={deleteDialog} role="alertdialog" aria-modal="true" aria-labelledby="workspace-delete-title"
+            className="workspace-confirm" onCancel={(event) => { event.preventDefault(); if (!busy) setDeleteTarget(null); }}>
+            <h2 id="workspace-delete-title">删除对话？</h2>
+            <p>{conversations.find((item) => item.id === deleteTarget)?.title ?? '当前对话'}</p>
+            {deleteError && <p role="alert">{deleteError}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" className="ghost" autoFocus disabled={busy} onClick={() => setDeleteTarget(null)}>取消</button>
+              <button type="button" className="primary" disabled={busy} onClick={() => void removeConversation(deleteTarget)}>删除</button>
+            </div>
+          </dialog>
+      )}
     </div>
   );
 }

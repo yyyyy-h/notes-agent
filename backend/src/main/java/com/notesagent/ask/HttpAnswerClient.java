@@ -1,5 +1,6 @@
 package com.notesagent.ask;
 
+import com.notesagent.auth.AccountModelKeys;
 import com.notesagent.study.LearningPreferences;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,9 +38,12 @@ public class HttpAnswerClient implements AnswerPort {
     private final RestClient restClient;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public HttpAnswerClient(LearningPreferences.Store preferences, StudyDataAccess studyData,
+    private final AccountModelKeys accountKeys;
+
+    public HttpAnswerClient(LearningPreferences.Store preferences, StudyDataAccess studyData, AccountModelKeys accountKeys,
                             @Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
                             @Value("${agent.timeout-seconds:60}") int timeoutSeconds) {
+        this.accountKeys = accountKeys;
         this.preferences = preferences;
         this.studyData = studyData;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
@@ -105,6 +109,7 @@ public class HttpAnswerClient implements AnswerPort {
         try (var grant = studyData.allowPrerequisite(ownerId, context.termId())) {
             String raw = restClient.post()
                     .uri("/v1/ask")
+                    .headers(headers -> accountKeys.forward(headers, ownerId))
                     .header(StudyDataController.CAPABILITY, grant.token())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)

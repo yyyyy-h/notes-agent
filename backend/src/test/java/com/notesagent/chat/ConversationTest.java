@@ -96,7 +96,7 @@ class ConversationTest {
                     org.mockito.ArgumentMatchers.eq(conversation), org.mockito.ArgumentMatchers.isNull(),
                     org.mockito.ArgumentMatchers.eq(message), org.mockito.ArgumentMatchers.anyString(),
                     org.mockito.ArgumentMatchers.eq("UTC"), org.mockito.ArgumentMatchers.any(),
-                    org.mockito.ArgumentMatchers.any())).thenReturn(java.util.Map.of(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(java.util.Map.of(
                             "action", "study", "goal", goal, "studyHandoffId", handoff.toString()));
         }
         var entered = new java.util.concurrent.CountDownLatch(1);
@@ -147,7 +147,7 @@ class ConversationTest {
     }
 
     @Test
-    void memoryCandidatesNeedIndependentEvidenceAndConfirmation() throws Exception {
+    void memoryCandidatesAreVisibleAfterFirstEvidenceAndNeedConfirmationToBeUsed() throws Exception {
         UUID owner = UUID.randomUUID();
         String token = login(owner);
         UUID conversation = UUID.fromString(createConversation(token));
@@ -160,7 +160,11 @@ class ConversationTest {
         conversations.appendMessage(owner, conversation, first, "you", text, null);
         userMemory.recordSignal(owner, first, text, today, signal);
         userMemory.recordSignal(owner, first, text, today, signal);
-        assertThat((java.util.List<?>) userMemory.settings(owner).get("entries")).isEmpty();
+        mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.entries.length()").value(1))
+                .andExpect(jsonPath("$.entries[0].state").value("candidate"))
+                .andExpect(jsonPath("$.entries[0].evidence").value(text));
+        assertThat(userMemory.confirmed(owner)).isEmpty();
         String next = "最近做木工很开心";
         conversations.appendMessage(owner, conversation, second, "you", next, null);
         userMemory.recordSignal(owner, second, next, today, signal.put("evidence", next));
@@ -182,7 +186,11 @@ class ConversationTest {
         UUID conversation = UUID.fromString(createConversation(token));
         UUID message = UUID.randomUUID();
         conversations.appendMessage(owner, conversation, UUID.randomUUID(), "agent", "Trace 关联多个步骤。", null);
-        conversations.appendMessage(owner, conversation, message, "you", "整理成笔记", null);
+        conversations.appendMessage(owner, conversation, message, "you", "整理成笔记，放到自省笔记本", null);
+        tenantJdbc.inTenant(owner, sql -> sql.update("""
+                update app.conversation_messages set task_note = '{"action":"note","usage":[]}'::jsonb,
+                    task_error = '旧任务中断' where id = ? and owner_id = ?
+                """, message, owner));
 
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
@@ -218,7 +226,7 @@ class ConversationTest {
                 byte[] reply = """
                         {"stage":"planner"}
                         {"stage":"node"}
-                        {"result":{"action":"workflow","studyAction":"note_conversation","usage":[]}}
+                        {"result":{"action":"workflow","studyAction":"note_conversation","notebookName":"自省","usage":[]}}
                         """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(200, reply.length);
                 exchange.getResponseBody().write(reply);
@@ -226,7 +234,7 @@ class ConversationTest {
         });
         server.start();
         var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
-                studySessions, studyAnswers, userMemory, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+                studySessions, studyAnswers, userMemory, null, org.mockito.Mockito.mock(com.notesagent.auth.AccountModelKeys.class), true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
         var service = new DialogueTurns(tenantJdbc, gateway,
                 new com.notesagent.notes.NoteDraftService(port, notes, terms, steps, draftOperations, conversations),
                 objectMapper, goals, conversations);
@@ -256,7 +264,21 @@ class ConversationTest {
                 Thread.sleep(50);
             }
             assertThat(result.at("/result/draft/mindMap/topic").asText()).isEqualTo("Trace 排查");
-            assertThat(result.at("/result/draft/noteId").asText()).isNotBlank();
+            String noteId = result.at("/result/draft/noteId").asText();
+            assertThat(noteId).isNotBlank();
+            assertThat(result.at("/result/draft/notebookName").asText()).isEqualTo("自省");
+            String adopt = "/api/notes/" + noteId + "/adopt";
+            mvc.perform(post(adopt).header("Authorization", "Bearer " + token)).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("NOTE_DESTINATION_NOT_FOUND"));
+            mvc.perform(get("/api/notes/" + noteId).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("draft"));
+            var book = mvc.perform(post("/api/notebooks").header("Authorization", "Bearer " + token)
+                            .contentType(APPLICATION_JSON).content("{\"name\":\"自省\"}"))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+            mvc.perform(post(adopt).header("Authorization", "Bearer " + token)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.notebookName").value("自省"));
+            mvc.perform(get("/api/notes/" + noteId).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.notebookId").value(objectMapper.readTree(book).path("id").asText()));
             com.notesagent.tenant.TenantContext.set(owner);
             service.stream(conversation, message, null, "UTC");
             assertThat(drafts.get()).isEqualTo(1);
@@ -307,7 +329,7 @@ class ConversationTest {
         com.notesagent.tenant.TenantContext.set(owner);
         try {
             var gateway = new DialogueService(preferences, learningEvidence, conversations, objectMapper, studyData,
-                    studySessions, studyAnswers, userMemory, true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
+                    studySessions, studyAnswers, userMemory, null, org.mockito.Mockito.mock(com.notesagent.auth.AccountModelKeys.class), true, "http://127.0.0.1:" + server.getAddress().getPort(), 3, "test-token");
             var reply = gateway.respond(conversation, session, "线程和进程有什么关系");
             assertThat(reply).containsEntry("answer", "线程属于进程。");
             assertThat(reply).containsEntry("approach", "先定位线程所在的进程。");
@@ -445,6 +467,25 @@ class ConversationTest {
         assertThat(conversations.messagesForDialogue(ownerId, conversation))
                 .hasSize(40)
                 .allSatisfy(message -> assertThat(message.content()).isEqualTo(content));
+    }
+
+    @Test
+    void lessonHistoryLeavesOutRoutedNoteRequestsAndTheLessonBeingRewritten() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID conversation = UUID.fromString(createConversation(login(owner)));
+        UUID term = UUID.randomUUID();
+        UUID noteRequest = UUID.randomUUID();
+        conversations.appendMessage(owner, conversation, UUID.randomUUID(), "agent", "先前节点的讲解", null);
+        conversations.appendMessage(owner, conversation, noteRequest, "you", "把上段存入笔记本", null);
+        conversations.appendMessage(owner, conversation, UUID.randomUUID(), "agent", "旧的本节讲解",
+                "{\"lessonTermId\":\"" + term + "\"}");
+        tenantJdbc.inTenant(owner, sql -> sql.update("""
+                update app.conversation_messages set task_note = '{"action":"note"}'::jsonb
+                where owner_id = ? and id = ?
+                """, owner, noteRequest));
+        assertThat(conversations.messagesForLesson(owner, conversation, term))
+                .extracting(ConversationRepository.Message::content).containsExactly("先前节点的讲解");
+        assertThat(conversations.messagesForDialogue(owner, conversation)).hasSize(3);
     }
 
     @Test

@@ -18,5 +18,6 @@ public record Note(
         Instant updatedAt,
         Instant deletedAt,
         com.fasterxml.jackson.databind.JsonNode mindMap,
-        Boolean personalContext) {
+        Boolean personalContext,
+        boolean autoMemoryPaused) {
 }

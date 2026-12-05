@@ -1,5 +1,6 @@
 package com.notesagent.goal;
 
+import com.notesagent.auth.AccountModelKeys;
 import com.notesagent.study.LearningPreferences;
 import com.notesagent.study.StudyDataAccess;
 import com.notesagent.api.StudyDataController;
@@ -41,9 +42,12 @@ public class HttpPlanClient implements PlanPort {
     private final RestClient restClient;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public HttpPlanClient(LearningPreferences.Store preferences, StudyDataAccess studyData, UserMemory userMemory,
+    private final AccountModelKeys accountKeys;
+
+    public HttpPlanClient(LearningPreferences.Store preferences, StudyDataAccess studyData, UserMemory userMemory, AccountModelKeys accountKeys,
                           @Value("${agent.base-url:http://127.0.0.1:8001}") String baseUrl,
                           @Value("${agent.timeout-seconds:60}") int timeoutSeconds) {
+        this.accountKeys = accountKeys;
         this.preferences = preferences;
         this.studyData = studyData;
         this.userMemory = userMemory;
@@ -77,6 +81,8 @@ public class HttpPlanClient implements PlanPort {
         preferences.addTo(ownerId, facts);
         var memory = userMemory.confirmed(ownerId).stream().map(UserMemory::agentContext).toList();
         if (!memory.isEmpty()) facts.put("user_memory", memory);
+        var recent = userMemory.recentContext(ownerId, null);
+        if (!recent.isEmpty()) facts.put("recent_status", recent);
         facts.put("anchors", existingTerms.stream().limit(32)
                 .map(t -> Map.of("name", t.name(), "status", t.status())).toList());
         if (learningIntent != null) facts.put("learning_intent", learningIntent);
@@ -91,6 +97,7 @@ public class HttpPlanClient implements PlanPort {
         try (var grant = studyData.allowPlanning(ownerId)) {
             String raw = restClient.post()
                     .uri("/v1/plan")
+                    .headers(headers -> accountKeys.forward(headers, ownerId))
                     .header(StudyDataController.CAPABILITY, grant.token())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)

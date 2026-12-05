@@ -2,6 +2,7 @@ package com.notesagent.api;
 
 import com.notesagent.study.ExplanationService;
 import com.notesagent.study.StudyWorkflowClient;
+import com.notesagent.chat.DialogueService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -90,6 +91,21 @@ public class StudyController {
             @PathVariable UUID id,
             @org.springframework.web.bind.annotation.RequestParam(required = false) UUID conversationId) {
         return teachService.streamTeach(id, conversationId);
+    }
+
+    public record TeachStreamRequest(UUID conversationId, @Valid DialogueService.NodeModel nodeModel, String timeZone,
+                                     boolean reteach) {}
+
+    @PostMapping(value = "/{id}/teach/stream", produces = org.springframework.http.MediaType.TEXT_EVENT_STREAM_VALUE)
+    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter teachStream(
+            @PathVariable UUID id, @RequestBody @Valid TeachStreamRequest request) {
+        java.time.ZoneId zone;
+        try {
+            zone = request.timeZone() == null ? java.time.ZoneOffset.UTC : java.time.ZoneId.of(request.timeZone());
+        } catch (java.time.DateTimeException e) {
+            throw new ApiException(400, "INVALID_TIME_ZONE", "无法识别当前时区");
+        }
+        return teachService.streamTeach(id, request.conversationId(), request.nodeModel(), zone, request.reteach());
     }
 
     /**

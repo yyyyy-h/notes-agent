@@ -12,7 +12,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.auth.PasswordHasher;
 import com.notesagent.auth.UserRepository;
+import com.notesagent.chat.UserMemory;
 import com.notesagent.support.PostgresTestContainer;
+import com.notesagent.tenant.TenantAwareJdbc;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -50,6 +54,13 @@ class NotebookTest {
     @Autowired
     private NoteRepository notes;
 
+    @Autowired
+    private NoteMemoryJobs memoryJobs;
+    @Autowired
+    private UserMemory memory;
+    @Autowired
+    private TenantAwareJdbc tenantJdbc;
+
     private String login() throws Exception {
         return login(UUID.randomUUID());
     }
@@ -79,6 +90,83 @@ class NotebookTest {
                                 .formatted(title,
                                         notebookId == null ? "null" : "\"" + notebookId + "\"")))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void noteMemoryPublishesOnlyLatestAuthorizedVersionAndHonorsManualEdits() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID book = UUID.fromString(createNotebook(login(owner), "复盘"));
+        UUID note = UUID.randomUUID();
+        memory.setNotebook(owner, book, true);
+        notes.insert(note, owner, "复盘", "晚上加班", book, "markdown", "Asia/Shanghai");
+        assertThat(memoryJobs.claim()).isEmpty();
+
+        memory.setAutomaticNotebook(owner, book, true);
+        notes.update(owner, note, "复盘", "这周晚上加班", "markdown");
+        var staleJob = claimMemory(owner, note);
+        assertThat(memoryJobs.read(staleJob).orElseThrow().body()).isEqualTo("这周晚上加班");
+        notes.update(owner, note, "复盘", "晚上继续加班", "markdown");
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var signal = new NoteMemoryJobs.Signal("recent", "加班", "晚间无空", "晚上继续加班", today, today.plusDays(6), null);
+        memoryJobs.complete(staleJob, List.of(signal));
+        assertThat(memory.confirmedRecent(owner, today)).isEmpty();
+
+        var current = claimMemory(owner, note);
+        memoryJobs.complete(current, List.of(signal,
+                new NoteMemoryJobs.Signal("preference", "举例", "喜欢先看例子", "喜欢先看例子", today, null, null)));
+        var active = memory.confirmedRecent(owner, today).getFirst();
+        assertThat(active.sourceNoteId()).isEqualTo(note);
+        assertThat(active.expiresOn()).isEqualTo(today.plusDays(6));
+        assertThat(memory.confirmedRecent(owner, today.plusDays(7))).isEmpty();
+        assertThat(memory.confirmed(owner)).isEmpty();
+        assertThat((List<?>) memory.settings(owner).get("entries")).hasSize(2);
+        assertThat(memory.graphContext(owner)).singleElement().satisfies(entry -> {
+            assertThat(entry).containsEntry("noteId", note).containsEntry("sourceVersion", current.revision());
+            assertThat(entry).containsEntry("content", "晚间无空").doesNotContainKey("body");
+        });
+
+        UUID followUp = UUID.randomUUID();
+        notes.insert(followUp, owner, "隔天", "加班结束了", book, "markdown", "Asia/Shanghai");
+        var replacement = new NoteMemoryJobs.Signal("recent", "加班", "学习已恢复", "加班结束了", today,
+                today.plusDays(6), active.id());
+        memoryJobs.complete(claimMemory(owner, followUp), List.of(replacement));
+        assertThat(memory.confirmedRecent(owner, today)).extracting(UserMemory.Entry::content)
+                .containsExactly("学习已恢复");
+        memory.pauseAutomaticNote(owner, followUp, true);
+        assertThat(memory.confirmedRecent(owner, today)).extracting(UserMemory.Entry::content)
+                .containsExactly("晚间无空");
+
+        memory.save(owner, active.id(), "recent", "用户已纠正", today, note);
+        notes.update(owner, note, "复盘", "晚上继续加班。", "markdown");
+        memoryJobs.complete(claimMemory(owner, note), List.of(signal));
+        assertThat(memory.confirmedRecent(owner, today)).extracting(UserMemory.Entry::content)
+                .containsExactly("用户已纠正");
+        memory.remove(owner, active.id());
+        notes.update(owner, note, "复盘", "晚上继续加班！", "markdown");
+        memoryJobs.complete(claimMemory(owner, note), List.of(signal));
+        assertThat(memory.confirmedRecent(owner, today)).isEmpty();
+
+        notes.update(owner, note, "复盘", "项目有了进展", "markdown");
+        var revoked = claimMemory(owner, note);
+        memory.setNote(owner, note, false);
+        assertThat(memoryJobs.read(revoked)).isEmpty();
+        memoryJobs.complete(revoked, List.of(new NoteMemoryJobs.Signal("recent", "项目", "项目有进展", "项目有了进展",
+                today, today.plusDays(6), null)));
+        assertThat(memory.confirmedRecent(owner, today)).isEmpty();
+        assertThat(memory.graphContext(owner)).isEmpty();
+        int graphJobs = tenantJdbc.inTenant(owner, sql -> sql.queryForObject(
+                "select count(*) from app.profile_graph_jobs where owner_id = ?", Integer.class, owner));
+        assertThat(graphJobs).isEqualTo(1);
+    }
+
+    private NoteMemoryJobs.Job claimMemory(UUID owner, UUID note) {
+        int changed = tenantJdbc.inTenant(owner, sql -> sql.update("""
+                update app.note_memory_jobs set next_attempt = now() where owner_id = ? and note_id = ?
+                """, owner, note));
+        assertThat(changed).isEqualTo(1);
+        var job = memoryJobs.claim().orElseThrow();
+        assertThat(job.note()).isEqualTo(note);
+        return job;
     }
 
     @Test

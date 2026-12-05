@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import ConversationSidebar from './views/ConversationSidebar';
@@ -77,6 +77,7 @@ describe('App（聊天式）', () => {
   });
 
   beforeEach(() => {
+    window.history.replaceState(null, '', '/');
     sessionStorage.clear();
     localStorage.removeItem('notes-agent.conversationSidebarCollapsed');
   });
@@ -84,6 +85,170 @@ describe('App（聊天式）', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it('从知识库附加文件，将引用保存在消息上并可打开正确页码', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const file = { id: 'f1', name: '练习课件.pdf', mime: 'application/pdf', status: 'ready',
+      size: 1024, pageCount: 3, createdAt: '2026-12-04T00:00:00Z' };
+    const ref = { fileId: file.id, name: file.name, page: 2 };
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations/c1/messages', { items: [] }],
+      ['GET', '/api/conversations/c1', { title: '学习资料', currentSessionId: null }],
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '学习资料' }] }],
+      ['GET', '/api/library?', { items: [file], hasMore: false }],
+      ['GET', '/api/library/f1', file],
+      ['GET', '/api/library/f1/pages?page=2', [{ ...ref, text: '第二页原文' }]],
+      ['POST', '/api/conversations/c1/messages', { id: 'saved-turn' }],
+      ['POST', '/api/conversations/respond/stream', () => dialogueStream({
+        action: 'reply', answer: '读到了第二页。', libraryReferences: [ref],
+      })],
+    ]);
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: '学习资料' })).toBeInTheDocument();
+    const options = screen.getByRole('button', { name: '对话选项' });
+    await waitFor(() => expect(options).toBeEnabled());
+    fireEvent.click(options);
+    fireEvent.click(screen.getByRole('button', { name: '从知识库选择' }));
+    screen.getByLabelText('从知识库选择', { selector: 'dialog' }).setAttribute('open', '');
+    fireEvent.click(await screen.findByRole('button', { name: /练习课件.pdf/ }));
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    const reference = await screen.findByRole('button', { name: '练习课件.pdf · 第 2 页' });
+    const message = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/c1/messages') && init?.method === 'POST');
+    expect(JSON.parse(String(message?.[1]?.body)).meta.libraryAttachments).toEqual([{ id: file.id, name: file.name }]);
+    fireEvent.click(reference);
+    expect(await screen.findByText('第二页原文')).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search).toBe('/library/f1?page=2');
+  });
+
+  it.each(['files', 'items'] as const)('粘贴文件（%s）后可作为附件发送，纯文本仍能正常粘贴', async (clipboardField) => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    window.history.replaceState(null, '', '/chat/c1');
+    const file = { id: 'f1', name: '学习资料.pdf', mime: 'application/pdf', status: 'ready',
+      size: 9, pageCount: 1, createdAt: '2026-12-04T00:00:00Z' };
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '粘贴附件' }] }],
+      ['GET', '/api/conversations/c1', { title: '粘贴附件', currentSessionId: null }],
+      ['GET', '/api/conversations/c1/messages', { items: [] }],
+      ['POST', '/api/library', file],
+      ['POST', '/api/conversations/c1/messages', { id: 'saved-turn' }],
+      ['POST', '/api/conversations/respond/stream', () => dialogueStream({ action: 'reply', answer: '已读取附件。' })],
+    ]);
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole('button', { name: '对话选项' })).toBeEnabled());
+    const composer = screen.getByRole('textbox', { name: '学习消息' });
+    expect(fireEvent.paste(composer, { clipboardData: { files: [], getData: () => '请总结' } })).toBe(true);
+    fireEvent.change(composer, { target: { value: '请总结' } });
+    const pasted = new File(['fixture'], file.name, { type: file.mime });
+    const clipboardData = clipboardField === 'files' ? { files: [pasted] }
+      : { files: [], items: [{ kind: 'file', getAsFile: () => pasted }] };
+    expect(fireEvent.paste(composer, { clipboardData })).toBe(false);
+    await screen.findByRole('button', { name: '移除附件 学习资料.pdf' });
+    expect(composer).toHaveValue('请总结');
+    const upload = fetchMock.mock.calls.find(([url, init]) => url === '/api/library' && init?.method === 'POST');
+    expect((upload?.[1]?.body as FormData).get('file')).toEqual(pasted);
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(await screen.findByText('已读取附件。')).toBeInTheDocument();
+    const message = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/c1/messages') && init?.method === 'POST');
+    expect(JSON.parse(String(message?.[1]?.body)).meta.libraryAttachments).toEqual([{ id: file.id, name: file.name }]);
+  });
+
+  it('恢复历史消息的图片附件时使用缩略图，点开留在对话内', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    window.history.replaceState(null, '', '/chat/c1');
+    const revoke = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:attachment-image';
+      static revokeObjectURL = revoke;
+    });
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '附件预览' }] }],
+      ['GET', '/api/conversations/c1', { title: '附件预览', currentSessionId: null }],
+      ['GET', '/api/conversations/c1/messages', { items: [{
+        id: 'message-1', role: 'you', content: '看一下这个截图',
+        meta: JSON.stringify({ libraryAttachments: [{ id: 'f1', name: '截图.PNG' }] }),
+      }] }],
+      ['GET', '/api/library/f1/file', {}],
+    ]);
+    const app = render(<App />);
+    const thumbnail = await screen.findByRole('img', { name: '截图.PNG' });
+    expect(thumbnail).toHaveAttribute('src', 'blob:attachment-image');
+    expect(new Headers(fetchMock.mock.calls.find(([url]) => String(url).endsWith('/f1/file'))?.[1]?.headers)
+      .get('Authorization')).toBe('Bearer t-1');
+    fireEvent.click(screen.getByRole('button', { name: '查看图片 截图.PNG' }));
+    const dialog = screen.getByLabelText('图片预览 截图.PNG', { selector: 'dialog' });
+    dialog.setAttribute('open', '');
+    expect(dialog.querySelector('img')).toHaveAttribute('src', 'blob:attachment-image');
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    expect(screen.queryByLabelText('图片预览 截图.PNG')).toBeNull();
+    expect(window.location.pathname).toBe('/chat/c1');
+    app.unmount();
+    expect(revoke).toHaveBeenCalledWith('blob:attachment-image');
+  });
+
+  it('知识库可以浏览子文件夹并把历史文件移到未归类', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    window.history.replaceState(null, '', '/library?folder=old');
+    const folders = [
+      { id: 'study', parentId: null, name: '课程' },
+      { id: 'old', parentId: 'study', name: '旧材料' },
+    ];
+    const file = { id: 'f1', name: '历史文件.txt', mime: 'text/plain', size: 10, status: 'ready',
+      pageCount: 1, folderId: 'old', createdAt: '2026-12-04T00:00:00Z' };
+    let moved = false;
+    const fetchMock = mockFetch([
+      ['GET', '/api/conversations', { items: [] }],
+      ['GET', '/api/library/folders', folders],
+      ['GET', '/api/library/f1/pages', [{ text: '正文' }]],
+      ['GET', '/api/library/f1', () => ({ ...file, folderId: moved ? null : 'old' })],
+      ['GET', 'folderId=old', { items: [file], hasMore: false }],
+      ['GET', 'unfiled=true', () => ({ items: moved ? [{ ...file, folderId: null }] : [], hasMore: false })],
+      ['PATCH', '/api/library/f1/folder', () => {
+        moved = true;
+        return { ...file, folderId: null };
+      }],
+    ]);
+    render(<App />);
+    expect(await screen.findByRole('button', { name: '旧材料' })).toHaveAttribute('aria-current', 'page');
+    fireEvent.click(await screen.findByRole('button', { name: /历史文件.txt/ }));
+    const select = await screen.findByRole('combobox', { name: '所在文件夹' });
+    expect(screen.getByRole('option', { name: '课程 / 旧材料' })).toHaveValue('old');
+    fireEvent.change(select, { target: { value: '' } });
+    await waitFor(() => expect(window.location.search).toBe('?folder=unfiled'));
+    const call = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/f1/folder') && init?.method === 'PATCH');
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ folderId: null });
+    expect(await screen.findByRole('button', { name: '未归类' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('直接打开历史对话地址，前进后退能恢复对话和笔记', async () => {
+    window.history.replaceState(null, '', '/chat/older');
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    sessionStorage.setItem('notes-agent.activeConversation', 'c1');
+    const note = { id: 'n1', title: '实验记录', body: '笔记正文', bodyFormat: 'markdown', status: 'active',
+      source: 'user', termId: null, notebookId: null, updatedAt: '2026-12-04T00:00:00Z' };
+    mockFetch([
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '最近对话' }] }],
+      ['GET', '/api/conversations/older', { id: 'older', title: '较早的对话', currentSessionId: null }],
+      ['GET', '/api/conversations/older/messages', { items: [{ id: 'm1', role: 'agent', content: '已看过实验记录。',
+        meta: JSON.stringify({ references: [{ noteId: 'n1', title: note.title }] }) }] }],
+      ['GET', '/api/notebooks', { items: [], unfiledCount: 0 }],
+      ['GET', '/api/notes', { items: [] }],
+      ['GET', '/api/notes/n1', note],
+    ]);
+    const app = render(<App />);
+    expect(await screen.findByRole('heading', { name: '较早的对话' })).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/chat/older');
+    fireEvent.click(await screen.findByRole('button', { name: note.title }));
+    expect(await screen.findByText('笔记正文')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/notes/n1');
+    window.history.back();
+    expect(await screen.findByRole('heading', { name: '较早的对话' })).toBeInTheDocument();
+    window.history.forward();
+    expect(await screen.findByText('笔记正文')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/notes/n1');
+    app.unmount();
+    render(<App />);
+    expect(await screen.findByText('笔记正文')).toBeInTheDocument();
   });
 
   it('收起对话边栏时保留草稿，并在刷新后记住桌面布局', async () => {
@@ -279,7 +444,7 @@ describe('App（聊天式）', () => {
         goal: '幂等', goalTermId: 't1', createdNodes: 2, createdEdges: 1, order: ['重试', '幂等'],
       }],
       ['POST', '/api/sessions', session],
-      ['GET', '/api/terms/t1/teach/stream', stream],
+      ['POST', '/api/terms/t1/teach/stream', stream],
       ['GET', '/api/sessions/s1', session],
       ['GET', '/api/terms/t1', { ...term, status: 'explained' }],
     ]);
@@ -303,14 +468,19 @@ describe('App（聊天式）', () => {
     await act(async () => {
       teaching.enqueue(encoder.encode('event:delta\ndata:{"text":"这是一段未校验的讲解"}\n\n'));
     });
-    expect(screen.queryByText('这是一段未校验的讲解')).toBeNull();
+    expect(await screen.findByText('这是一段未校验的讲解')).toBeInTheDocument();
     teaching.enqueue(encoder.encode('event:retry\ndata:{"attempt":1}\n\n'));
-    expect(await screen.findByText('正在调整讲解…')).toBeInTheDocument();
+    expect(await screen.findByText('正在校订，下面是上一稿预览')).toBeInTheDocument();
+    expect(screen.getByText('这是一段未校验的讲解')).toBeInTheDocument();
+    await act(async () => {
+      teaching.enqueue(encoder.encode('event:delta\ndata:{"text":"第二稿正文"}\n\n'));
+    });
+    expect(screen.queryByText('第二稿正文')).toBeNull();
     teaching.enqueue(encoder.encode(SSE_TEACH_DONE));
     teaching.close();
 
     expect(await screen.findByRole('region', { name: '知识地图' })).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: '机制图' })).toBeNull();
+    expect(screen.queryByText('这是一段未校验的讲解')).toBeNull();
     expect(
       await screen.findByText('幂等指同一请求重复执行对状态影响相同。', {}, { timeout: 4000 }),
     ).toBeInTheDocument();
@@ -373,13 +543,23 @@ describe('App（聊天式）', () => {
     expect(await screen.findByText('组织回答')).toHaveAttribute('aria-current', 'step');
     await act(async () => push('stage', 'web_search'));
     expect(await screen.findByText('检索网页')).toHaveAttribute('aria-current', 'step');
+    const liveSummary = screen.getByText('正在思考').closest('summary')!;
+    await act(async () => push('stage', 'web_search:ok:1'));
+    expect(await screen.findByText('找到 1 个网页')).toBeVisible();
+    fireEvent.click(liveSummary);
+    expect(liveSummary.parentElement).not.toHaveAttribute('open');
+    await act(async () => push('delta', '先看休息后'));
+    expect(await screen.findByText('先看休息后')).toBeInTheDocument();
+    expect(liveSummary.parentElement).not.toHaveAttribute('open');
+    fireEvent.click(liveSummary);
+    expect(screen.getByText('正在输出正文')).toBeVisible();
     await act(async () => finish([
       { title: '公开资料', url: 'https://example.org/article' },
       { title: '无效来源', url: 'javascript:alert(1)' },
     ]));
     expect(screen.getByText('先看休息后能从哪里接上。')).toBeInTheDocument();
-    expect(screen.queryByText('再决定下一步。')).not.toBeInTheDocument();
     expect(await screen.findByText('再决定下一步。')).toBeInTheDocument();
+    expect(screen.queryByText('先看休息后')).toBeNull();
     expect(screen.getByRole('link', { name: '公开资料' })).toHaveAttribute('href', 'https://example.org/article');
     expect(screen.queryByText('无效来源')).toBeNull();
     fireEvent.click(screen.getByText('已完成处理 · 5.4 秒'));
@@ -388,7 +568,8 @@ describe('App（聊天式）', () => {
     expect(screen.getByText('网页检索').nextElementSibling).toHaveTextContent('450 毫秒');
     expect(screen.getByText('找到 1 个网页')).toBeVisible();
     expect(screen.getByText('根据资料生成回答').nextElementSibling).toHaveTextContent('2.3 秒');
-    expect(screen.getByText('发出到收到正文')).toBeInTheDocument();
+    expect(screen.getByText('首段正文到达')).toBeInTheDocument();
+    expect(screen.getByText('完整正文到达')).toBeInTheDocument();
     expect(screen.getByText('缓存命中 50%')).toBeInTheDocument();
     const usage = screen.getByLabelText('查看最近模型用量');
     expect(usage).toHaveAccessibleDescription('预算峰值 1.3%');
@@ -557,7 +738,8 @@ describe('App（聊天式）', () => {
           ...(submitted ? [{ id: 'm1', role: 'you', content: '整理成笔记', meta: null }] : []),
         ],
         tasks: submitted ? { m1: completed ? { state: 'completed', result: { action: 'note', draft } }
-          : { state: 'running', stage: 'note', elapsedMs: 3700, stages: ['planner', 'node'] } } : {},
+          : { state: 'running', stage: 'note', elapsedMs: 3700,
+            stages: ['planner', 'search_notes', 'search_notes:ok:2', 'node'] } } : {},
       })],
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
       ['GET', '/api/conversations/c2', { currentSessionId: null }],
@@ -583,6 +765,7 @@ describe('App（聊天式）', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Trace 讨论' }));
     const restoredStatus = await screen.findByText('正在整理笔记和思维导图');
     expect(restoredStatus.closest('.msg-agent')).toContainElement(screen.getByText('组织回答'));
+    expect(screen.getByText('找到 2 条笔记')).toBeVisible();
     const restoredTimer = screen.getByRole('timer', { name: '本轮已用时间' });
     expect(restoredTimer).toHaveTextContent(/^· 3 秒$/);
     await waitFor(() => expect(restoredTimer).toHaveTextContent(/^· 4 秒$/));
@@ -619,41 +802,78 @@ describe('App（聊天式）', () => {
     }
   });
 
-  it('从 Agent 记忆确认兴趣候选并保留证据入口', async () => {
+  it('从导航打开个人画像，确认候选并回到来源对话', async () => {
     sessionStorage.setItem('notes-agent.token', 't-1');
     const candidate = {
       id: 'm1', kind: 'interest', content: '喜欢做木工', observedOn: '2026-12-03', state: 'candidate',
       sourceNoteId: null, conversationId: 'c1', evidence: '最近做木工很开心',
     };
+    const recent = { ...candidate, id: 'm2', kind: 'recent', content: '最近在准备面试',
+      state: 'confirmed', conversationId: null, evidence: null };
     const fetchMock = mockFetch([
       ['GET', '/api/conversations', { items: [{ id: 'c1', title: '学习对话测试' }] }],
       ['GET', '/api/conversations/c1/messages', { items: [] }],
       ['GET', '/api/conversations/c1', { currentSessionId: null }],
-      ['GET', '/api/user-memory', { entries: [candidate], notebookIds: [] }],
+      ['GET', '/api/user-memory', { entries: [candidate, recent], notebookIds: [] }],
       ['GET', '/api/notebooks', { items: [] }],
-      ['PUT', '/api/user-memory/m1', { entries: [{ ...candidate, state: 'confirmed' }], notebookIds: [] }],
+      ['PUT', '/api/user-memory/m1', { entries: [{ ...candidate, state: 'confirmed' }, recent], notebookIds: [] }],
     ]);
     render(<App />);
     await screen.findByRole('heading', { name: '学习对话测试' });
-    const dialogPrototype = HTMLDialogElement.prototype;
-    const nativeShowModal = Object.getOwnPropertyDescriptor(dialogPrototype, 'showModal');
-    if (!nativeShowModal) {
-      Object.defineProperty(dialogPrototype, 'showModal', {
-        configurable: true,
-        value(this: HTMLDialogElement) { this.setAttribute('open', ''); },
-      });
-    }
-    try {
-      fireEvent.click(screen.getByRole('button', { name: 'Agent 记忆' }));
-    } finally {
-      if (!nativeShowModal) Reflect.deleteProperty(dialogPrototype, 'showModal');
-    }
+    fireEvent.click(screen.getByRole('button', { name: '个人画像' }));
+    expect(await screen.findByRole('heading', { name: '个人画像' })).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/profile');
+    expect(screen.getByRole('button', { name: '个人画像' })).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByText('最近做木工很开心')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '查看并确认' }));
-    fireEvent.click(screen.getByRole('button', { name: '保存记忆' }));
-    expect(await screen.findByRole('button', { name: '编辑' })).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: '类型' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '手动补充' })).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: '近期状态' })).getByText(recent.content)).toBeVisible();
+    const recentCard = screen.getByRole('button', { name: '近期状态，1 条' });
+    fireEvent.click(recentCard);
+    expect(recentCard).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText(candidate.content)).not.toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('navigation', { name: '画像分类' })).getByRole('button', { name: /全部记忆/ }));
+    fireEvent.click(screen.getByRole('button', { name: '记忆设置' }));
+    const memorySettings = await screen.findByRole('dialog', { name: '记忆设置' });
+    expect(within(memorySettings).getByText('还没有笔记本。')).toBeVisible();
+    fireEvent.click(within(memorySettings).getByRole('button', { name: '关闭' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认记忆' }));
+    const profile = screen.getByRole('region', { name: '长期画像' });
+    expect(await within(profile).findByRole('button', { name: '编辑' })).toBeInTheDocument();
     const call = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/m1') && init?.method === 'PUT');
     expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ kind: 'interest', content: '喜欢做木工' });
+    fireEvent.click(within(profile).getByRole('button', { name: '来源对话' }));
+    expect(await screen.findByRole('heading', { name: '学习对话测试' })).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/chat/c1');
+  });
+
+  it('从账户区域打开用户中心，保存密钥后清空输入并可测试已保存配置', async () => {
+    sessionStorage.setItem('notes-agent.token', 't-1');
+    const config = { available: true, configured: false, enabled: false, model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com' };
+    const fetchMock = mockFetch([
+      ['GET', '/api/auth/me', { username: 'learner' }],
+      ['GET', '/api/conversations', { items: [{ id: 'c1', title: '学习对话测试' }] }],
+      ['GET', '/api/conversations/c1/messages', { items: [] }],
+      ['GET', '/api/conversations/c1', { currentSessionId: null }],
+      ['GET', '/api/account/deepseek', config],
+      ['PUT', '/api/account/deepseek', { ...config, configured: true, enabled: true }],
+      ['POST', '/api/account/deepseek/test', { ok: true }],
+    ]);
+    render(<App />);
+    await screen.findByRole('heading', { name: '学习对话测试' });
+    fireEvent.click(screen.getByRole('button', { name: '用户中心' }));
+    const panel = within(await screen.findByRole('dialog', { name: '用户中心' }));
+    const input = await panel.findByLabelText('API Key');
+    expect(input).toHaveAttribute('type', 'password');
+    fireEvent.change(input, { target: { value: 'sk-ui-fixture-only' } });
+    fireEvent.click(panel.getByRole('checkbox', { name: '启用自带密钥' }));
+    fireEvent.click(panel.getByRole('button', { name: '保存设置' }));
+    await panel.findByText('已启用自带密钥');
+    expect(input).toHaveValue('');
+    const request = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/api/account/deepseek') && init?.method === 'PUT');
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({ model: 'deepseek-flash', enabled: true, apiKey: 'sk-ui-fixture-only' });
+    fireEvent.click(panel.getByRole('button', { name: '测试连接' }));
+    expect(await panel.findByText('DeepSeek 已接受保存的密钥。')).toBeInTheDocument();
   });
 
   it('左侧列出历史对话，点开能读回消息', async () => {
@@ -730,7 +950,7 @@ describe('App（聊天式）', () => {
       target: { value: notebook.name },
     });
     fireEvent.click(screen.getByRole('button', { name: '创建' }));
-    expect((await screen.findByText(notebook.name)).closest('.notebook-item')).toHaveClass('active');
+    expect((await screen.findByText(notebook.name, { selector: '.notebook-name' })).closest('.notebook-item')).toHaveClass('active');
     await waitFor(() => expect(createFetch.mock.calls.some(([path]) =>
       String(path) === '/api/notes?notebookId=b1')).toBe(true));
   });
@@ -982,7 +1202,7 @@ describe('App（聊天式）', () => {
     fireEvent.click(screen.getByText('已完成处理 · 2.6 秒'));
     expect(screen.getByText('用进程资源解释线程之间能共享什么。')).toBeVisible();
     expect(screen.getByText('理解问题与生成回答').nextElementSibling).toHaveTextContent('2.5 秒');
-    expect(screen.queryByText('发出到收到正文')).toBeNull();
+    expect(screen.queryByText('完整正文到达')).toBeNull();
     expect(screen.getByRole('region', { name: '机制图' })).toHaveTextContent('线程共享进程资源。');
     expect(confirm).toBeEnabled();
     fireEvent.click(confirm);

@@ -112,14 +112,22 @@ public class DialogueTurns {
         try {
             send(emitter, "ready", Map.of());
             JsonNode note = turn.note() == null ? null : decode(turn.note());
-            result = note == null && plan == null ? dialogue.respondToMessage(owner, conversation, session, turn.id(), turn.text(),
+            boolean recoverNote = note != null && turn.error() != null && !note.has("notebookName");
+            result = (note == null || recoverNote) && plan == null ? dialogue.respondToMessage(owner, conversation, session, turn.id(), turn.text(),
                     timeZone, stage -> {
                         jdbc.inTenant(owner, sql -> sql.update("""
                                 update app.conversation_messages set task_stages = array_append(task_stages, ?)
                                 where id = ? and owner_id = ? and task_attempt = ?
                                 """, stage, turn.id(), owner, attempt));
                         send(emitter, "stage", stage);
-                    }, nodeModel) : Map.of();
+                    }, nodeModel, delta -> send(emitter, delta == null ? "preview-reset" : "delta",
+                            delta == null ? Map.of() : delta)) : Map.of();
+            if (result.containsKey("action") && !"reply".equals(result.get("action"))) {
+                send(emitter, "preview-reset", Map.of());
+            }
+            if (recoverNote && !"note".equals(result.get("action"))) {
+                throw ApiException.conflict("NOTE_TARGET_UNRESOLVED", "无法恢复原笔记任务，请重新说明要整理的讲解和目标笔记本。");
+            }
             if (plan == null && "study".equals(result.get("action"))) {
                 plan = mapper.valueToTree(result);
                 String intent = mapper.writeValueAsString(plan);
@@ -134,8 +142,11 @@ public class DialogueTurns {
                 completePlan(owner, conversation, turn.id(), attempt, plan, emitter);
                 return;
             }
-            if (note == null && "note".equals(result.get("action"))) {
-                note = mapper.valueToTree(result);
+            if ((note == null || recoverNote) && "note".equals(result.get("action"))) {
+                var routed = note == null ? mapper.<com.fasterxml.jackson.databind.node.ObjectNode>valueToTree(result)
+                        : (com.fasterxml.jackson.databind.node.ObjectNode) note;
+                routed.set("notebookName", mapper.valueToTree(result.get("notebookName")));
+                note = routed;
                 String intent = mapper.writeValueAsString(note);
                 int updated = jdbc.inTenant(owner, sql -> sql.update("""
                         update app.conversation_messages set task_stage = 'note', task_note = cast(? as jsonb)
@@ -146,7 +157,8 @@ public class DialogueTurns {
             if (note != null) {
                 send(emitter, "stage", "note");
                 UUID termId = note.has("termId") ? UUID.fromString(note.get("termId").asText()) : null;
-                var draft = notes.createMessageDraft(owner, conversation, turn.id(), termId);
+                var draft = notes.createMessageDraft(owner, conversation, turn.id(), termId,
+                        note.path("notebookName").asText(null));
                 result = new LinkedHashMap<>(Map.of("action", "note", "noteId", draft.get("noteId"),
                         "usage", note.path("usage")));
                 if (draft.containsKey("usage")) result.put("noteUsage", draft.get("usage"));

@@ -7,19 +7,30 @@ from __future__ import annotations
 
 import os
 import json
+import logging
+from contextlib import asynccontextmanager
+from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import note_tool, prompts, service, tool_harness
+from . import note_memory, note_tool, profile_graph, prompts, service, tool_harness
 from .contract import AgentRequest, AgentResponse
 from .embedding import EmbeddingUnavailable, SiliconFlowEmbedding
-from .provider import DeepSeekProvider, LlmProvider, LlmUnavailable
+from .provider import LlmProvider, LlmUnavailable
 from .study_workflow import WorkflowError
-from .teaching_api import gateway_owner, router as teaching_router
+from .teaching_api import gateway_owner, request_provider, router as teaching_router
 
-app = FastAPI(title="notes-agent agent-service", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        await profile_graph.close()
+
+
+app = FastAPI(title="A-sage Agent Service", version="0.1.0", lifespan=lifespan)
 app.include_router(teaching_router)
 
 
@@ -43,8 +54,11 @@ class NoteIndexRequest(BaseModel):
     text: str = Field(min_length=1, max_length=200000)
 
 
-def get_provider() -> LlmProvider:
-    return DeepSeekProvider.from_env()
+def get_provider(request: Request) -> LlmProvider:
+    try:
+        return request_provider(request)
+    except LlmUnavailable:
+        raise HTTPException(503, "模型暂不可用") from None
 
 
 @app.get("/v1/health")
@@ -90,6 +104,28 @@ def summarize_note_for_index(req: NoteIndexRequest, provider: LlmProvider = Depe
     return {"summary": summary}
 
 
+@app.post("/v1/note-memory", dependencies=[Depends(gateway_owner)])
+def extract_note_memory(req: note_memory.NoteMemoryRequest,
+                        provider: LlmProvider = Depends(get_provider)) -> note_memory.NoteMemoryResult:
+    try:
+        return note_memory.extract(req, provider)
+    except (LlmUnavailable, ValueError):
+        raise HTTPException(503, "笔记记忆更新暂不可用") from None
+
+
+@app.post("/internal/profile-graph/sync")
+async def sync_profile_graph(req: profile_graph.SyncRequest, request: Request,
+                             owner: UUID = Depends(gateway_owner)) -> dict[str, bool]:
+    if not profile_graph.enabled():
+        raise HTTPException(503, "画像证据图未启用")
+    provider = request_provider(request) if request.headers.get("x-account-deepseek-key") else None
+    try:
+        return {"pending": await profile_graph.synchronize(owner, req.entries, provider)}
+    except Exception as error:
+        logging.getLogger(__name__).warning("画像证据同步失败，错误类型 %s", type(error).__name__)
+        raise HTTPException(503, "画像证据暂不可用") from None
+
+
 @app.post("/v1/audit", response_model=AgentResponse)
 def audit(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> AgentResponse:
     return service.run(req.model_copy(update={"role": "audit"}), provider)
@@ -98,6 +134,8 @@ def audit(req: AgentRequest, provider: LlmProvider = Depends(get_provider)) -> A
 @app.post("/v1/embed", response_model=EmbedResponse)
 def embed(request: EmbedRequest) -> EmbedResponse:
     """文本 → 向量。Java 负责把向量存进 pgvector；这里不碰数据库。"""
+    if not profile_graph.shared_embeddings_enabled():
+        raise HTTPException(503, "服务器共享向量服务未启用")
     try:
         result = SiliconFlowEmbedding.from_env().embed(request.texts)
     except EmbeddingUnavailable as exc:

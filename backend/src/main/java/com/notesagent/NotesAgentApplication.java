@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Bean;
  * <p>当前进度：阶段 3 切片 0（认证与租户隔离）。
  */
 @SpringBootApplication
+@org.springframework.scheduling.annotation.EnableScheduling
 @org.springframework.boot.context.properties.ConfigurationPropertiesScan
 public class NotesAgentApplication {
 

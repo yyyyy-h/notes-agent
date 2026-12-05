@@ -44,11 +44,17 @@ class StateMachineTest {
     @Autowired
     private UserRepository users;
     @Autowired
+    private com.notesagent.auth.AccountModelKeys accountKeys;
+    @Autowired
     private PasswordHasher hasher;
     @Autowired
     private ObjectMapper objectMapper;
     @Autowired
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired
+    private ExplanationService explanations;
+    @Autowired
+    private StepRepository steps;
 
     // ---------- helpers ----------
 
@@ -59,6 +65,7 @@ class StateMachineTest {
     private String login(UUID owner) throws Exception {
         String username = "sm_" + UUID.randomUUID().toString().substring(0, 8);
         users.insert(owner, username, hasher.hash(PASSWORD));
+        accountKeys.save(owner, "deepseek-flash", true, "sk-workflow-fixture");
         MvcResult r = mvc.perform(post("/api/auth/login").contentType(APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, PASSWORD)))
                 .andExpect(status().isOk()).andReturn();
@@ -120,6 +127,28 @@ class StateMachineTest {
                                 .contentType(APPLICATION_JSON)
                                 .content("{\"recitationId\":\"%s\"}".formatted(recitationId)))
                         .andReturn().getResponse().getContentAsString());
+    }
+
+    @Test
+    void reteachingReplacesTheOpenExplanationAndRejectsStaleResults() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        String target = term(token, "自我掌控");
+        enqueue(token, target);
+        UUID session = UUID.fromString(startSession(token, target));
+        UUID termId = UUID.fromString(target);
+        assertThat(explain(token, target).path("status").asText()).isEqualTo("explained");
+        var before = steps.findOpen(owner, termId).orElseThrow();
+        com.notesagent.tenant.TenantContext.set(owner);
+        try {
+            explanations.revise(termId, session, "先选一个能直接改变的行动。", java.util.List.of(), before);
+            assertThat(steps.latestExplanation(owner, termId)).contains("先选一个能直接改变的行动。");
+            assertThat(steps.findOpen(owner, termId).orElseThrow().newTermCount()).isEqualTo(before.newTermCount());
+            assertThatThrownBy(() -> explanations.revise(termId, session, "旧任务的覆盖内容", java.util.List.of(), before))
+                    .isInstanceOf(com.notesagent.api.ApiException.class);
+        } finally {
+            com.notesagent.tenant.TenantContext.clear();
+        }
     }
 
     // ---------- 测试 ----------
@@ -275,7 +304,7 @@ class StateMachineTest {
         UUID term = UUID.fromString(term(token, "工作流不可用节点"));
         enqueue(token, term.toString());
         explain(token, term.toString());
-        var unreachable = new StudyWorkflowClient("http://127.0.0.1:1", "workflow-test", false, 1, objectMapper);
+        var unreachable = new StudyWorkflowClient(org.mockito.Mockito.mock(com.notesagent.auth.AccountModelKeys.class), "http://127.0.0.1:1", "workflow-test", false, 1, objectMapper);
         com.notesagent.tenant.TenantContext.set(owner);
         try {
             assertThatThrownBy(() -> unreachable.change(term, "self-confirm", null, null))

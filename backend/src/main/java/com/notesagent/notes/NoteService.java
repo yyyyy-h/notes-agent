@@ -30,9 +30,13 @@ public class NoteService {
     }
 
     public Note create(String title, String body, java.util.UUID notebookId, String bodyFormat) {
+        return create(title, body, notebookId, bodyFormat, null);
+    }
+
+    public Note create(String title, String body, UUID notebookId, String bodyFormat, String timeZone) {
         UUID ownerId = TenantContext.require();
         UUID id = UUID.randomUUID();
-        notes.insert(id, ownerId, title, body == null ? "" : body, notebookId, bodyFormat);
+        notes.insert(id, ownerId, title, body == null ? "" : body, notebookId, bodyFormat, timeZone);
         Note created = notes.findById(ownerId, id).orElseThrow(() -> notFound());
         // 建向量供检索（失败不影响保存）
         search.indexNote(ownerId, created);
@@ -57,11 +61,15 @@ public class NoteService {
     }
 
     public Note update(UUID id, String title, String body, String bodyFormat) {
+        return update(id, title, body, bodyFormat, null);
+    }
+
+    public Note update(UUID id, String title, String body, String bodyFormat, String timeZone) {
         UUID ownerId = TenantContext.require();
         Note existing = notes.findById(ownerId, id).orElseThrow(NoteService::notFound);
         String newTitle = title == null ? existing.title() : title;
         String newBody = body == null ? existing.body() : body;
-        int rows = notes.update(ownerId, id, newTitle, newBody, bodyFormat);
+        int rows = notes.update(ownerId, id, newTitle, newBody, bodyFormat, timeZone);
         if (rows == 0) {
             throw notFound();
         }

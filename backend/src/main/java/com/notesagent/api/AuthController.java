@@ -8,6 +8,7 @@ import jakarta.validation.constraints.Size;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -60,6 +61,11 @@ public class AuthController {
         Object token = http.getAttribute(SessionAuthFilter.ATTR_TOKEN);
         authService.logout(token == null ? null : token.toString());
         return Map.of("ok", true);
+    }
+
+    @GetMapping("/me")
+    public Map<String, String> me() {
+        return Map.of("username", authService.currentUsername(com.notesagent.tenant.TenantContext.require()));
     }
 
     @PostMapping("/password")

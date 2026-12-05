@@ -57,11 +57,12 @@ public class NoteController {
     }
 
     @PostMapping
-    public Map<String, Object> create(@Valid @RequestBody CreateNoteRequest request) {
+    public Map<String, Object> create(@Valid @RequestBody CreateNoteRequest request,
+                                      @RequestHeader(value = "X-Note-Time-Zone", required = false) String timeZone) {
         UUID notebook = request.notebookId() == null || request.notebookId().isBlank()
                 ? null : UUID.fromString(request.notebookId());
         return toJson(notes.create(request.title(), request.body(), notebook,
-                request.bodyFormat()));
+                request.bodyFormat(), noteTimeZone(timeZone)));
     }
 
     @PostMapping("/conversation-draft")
@@ -133,8 +134,15 @@ public class NoteController {
 
     @PatchMapping("/{id}")
     public Map<String, Object> update(@PathVariable UUID id,
-                                      @Valid @RequestBody UpdateNoteRequest request) {
-        return toJson(notes.update(id, request.title(), request.body(), request.bodyFormat()));
+                                      @Valid @RequestBody UpdateNoteRequest request,
+                                      @RequestHeader(value = "X-Note-Time-Zone", required = false) String timeZone) {
+        return toJson(notes.update(id, request.title(), request.body(), request.bodyFormat(), noteTimeZone(timeZone)));
+    }
+
+    private static String noteTimeZone(String value) {
+        if (value == null) return null;
+        if ("UTC".equals(value) || (value.contains("/") && java.time.ZoneId.getAvailableZoneIds().contains(value))) return value;
+        throw new ApiException(400, "INVALID_TIME_ZONE", "无法识别当前时区");
     }
 
     @DeleteMapping("/{id}")
@@ -150,6 +158,7 @@ public class NoteController {
         m.put("body", note.body());
         m.put("bodyFormat", note.bodyFormat());
         m.put("personalContext", note.personalContext());
+        m.put("autoMemoryPaused", note.autoMemoryPaused());
         if (note.mindMap() != null) m.put("mindMap", note.mindMap());
         m.put("status", note.status());
         m.put("source", note.source());

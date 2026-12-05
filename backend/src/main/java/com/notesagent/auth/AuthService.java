@@ -65,6 +65,12 @@ public class AuthService {
                 .map(SessionRepository.SessionRow::userId);
     }
 
+    public String currentUsername(UUID id) {
+        return users.findById(id).filter(user -> "active".equals(user.status()))
+                .map(UserRepository.UserRow::username)
+                .orElseThrow(() -> ApiException.unauthorized("请先登录"));
+    }
+
     /** 登出：吊销当前 token 对应的会话。已失效也不报错（幂等）。 */
     public void logout(String token) {
         if (token == null || token.isBlank()) {
