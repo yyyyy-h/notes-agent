@@ -72,3 +72,14 @@ def test_provider_rejects_interrupted_stream(monkeypatch):
     monkeypatch.setattr("app.provider.httpx.stream", lambda *args, **kwargs: nullcontext(response))
     with pytest.raises(LlmUnavailable, match="提前结束"):
         DeepSeekProvider("key").stream_complete("system", "user", lambda _: None)
+
+
+def test_public_approach_arrives_before_answer_even_with_fragmented_unicode():
+    events = []
+    stream = ReplyStream(events.append, events.append)
+    prefix = json.dumps({"change": None, "approach": "先比较两种解释"})
+    for char in prefix[:-1]:
+        stream.feed(char)
+    assert events == ["approach:先比较两种解释"]
+    stream.feed(', "answer":"正文","local":{"private":"hidden"}}')
+    assert events == ["approach:先比较两种解释", "正文"]

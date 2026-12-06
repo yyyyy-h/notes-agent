@@ -98,6 +98,7 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
                  on_stage: Callable[[str], None] | None = None, capability: str | None = None,
                  prerequisite_capability: str | None = None,
                  on_preview: Callable[[str | None], None] | None = None,
+                 on_reasoning: Callable[[str], None] | None = None,
                  library_capability: str | None = None, model_provider: DeepSeekProvider | None = None) -> DialogueResult:
     harness = None
     try:
@@ -111,7 +112,7 @@ def run_dialogue(req: DialogueRequest, owner: UUID, store: PostgresTeachingStore
                 provider.api_key, settings.model, provider.base_url, provider.timeout,
                 thinking=settings.thinking, temperature=settings.temperature, reasoning_effort=settings.reasoningEffort,
             )
-        harness = Harness(provider, req.requestId, on_stage, node_provider=node_provider, on_preview=on_preview)
+        harness = Harness(provider, req.requestId, on_stage, node_provider=node_provider, on_preview=on_preview, on_reasoning=on_reasoning)
         state = None
         state_trace = {}
         state_read_failed = False
@@ -201,6 +202,7 @@ def dialogue_stream(req: DialogueRequest, request: Request, owner: Annotated[UUI
             result = run_dialogue(req, owner, store, lambda role: events.put({"stage": role}),
                                   capability=x_study_data_capability, prerequisite_capability=x_prerequisite_capability,
                                   library_capability=x_library_capability, model_provider=provider,
+                                  on_reasoning=lambda text: events.put({"reasoning": text}),
                                   on_preview=lambda text: events.put({"reset": True} if text is None else {"delta": text}))
             events.put({"result": result.model_dump(mode="json")})
         except Exception:

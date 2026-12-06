@@ -30,7 +30,8 @@ class Invocation:
 class Harness:
     def __init__(self, provider: LlmProvider, request_id: UUID | None = None,
                  on_stage: Callable[[str], None] | None = None, *, node_provider: LlmProvider | None = None,
-                 on_preview: Callable[[str | None], None] | None = None):
+                 on_preview: Callable[[str | None], None] | None = None,
+                 on_reasoning: Callable[[str], None] | None = None):
         self.provider = provider
         self.node_provider = node_provider
         self.request_id = request_id or uuid4()
@@ -38,6 +39,7 @@ class Harness:
         self.outcome = "failed"
         self.on_stage = on_stage
         self.on_preview = on_preview
+        self.on_reasoning = on_reasoning
 
     def record_tool_result(self, stage: str, trace: dict) -> None:
         self.invocations[-1].context["tool_call"] = trace
@@ -69,7 +71,7 @@ class Harness:
             stream = getattr(provider, "stream_complete", None)
             preview = None
             if role == "node" and stream and self.on_preview:
-                preview = ReplyStream(self.on_preview)
+                preview = ReplyStream(self.on_preview, self.on_stage)
             model_started = monotonic()
 
             def forward(delta: str) -> None:
@@ -79,6 +81,8 @@ class Harness:
 
             try:
                 options = {"images": images} if images else {}
+                if preview and self.on_reasoning:
+                    options["on_reasoning"] = self.on_reasoning
                 completion = stream(prompt, user, forward, **options) if preview else provider.complete(prompt, user, **options)
                 status = "invalid"
                 result = parse(completion.text)

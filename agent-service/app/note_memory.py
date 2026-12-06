@@ -79,4 +79,4 @@ def extract(req: NoteMemoryRequest, provider: LlmProvider) -> NoteMemoryResult:
                     raise ValueError("Status does not match an earlier observation")
         return result
 
-    return Harness(provider).invoke("note_memory", "note-memory-v1", context, parse)
+    return Harness(provider).invoke("note_memory", "note-memory-v3", context, parse)

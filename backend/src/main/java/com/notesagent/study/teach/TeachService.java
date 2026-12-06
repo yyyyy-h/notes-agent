@@ -1,5 +1,6 @@
 package com.notesagent.study.teach;
 
+import com.notesagent.agent.llm.NodeReplyStream;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.notesagent.api.ApiException;
 import com.notesagent.audit.AuditPort;
@@ -219,8 +220,8 @@ public class TeachService {
                     proposal = remote.propose(term, name, remaining, lastError, task, anchors, forbidden,
                             understanding, conversationId, model, zone,
                             stage -> sink.send("stage", Map.of("stage", stage)),
-                            delta -> sink.send(delta == null ? "preview-reset" : "delta",
-                                    delta == null ? Map.of() : Map.of("text", delta)));
+                            new NodeReplyStream.LivePreview(delta -> sink.send(delta == null ? "preview-reset" : "delta",
+                                    delta == null ? Map.of() : Map.of("text", delta)), fragment -> sink.send("reasoning", Map.of("text", fragment))));
                 } else {
                     String raw = proposer.streamPropose(ownerId, termId, remaining, lastError, refs, task);
                     var violations = proposer.validate(raw);

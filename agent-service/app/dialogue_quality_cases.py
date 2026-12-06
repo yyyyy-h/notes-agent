@@ -16,6 +16,7 @@ class Case:
     previous: Discussion | None = None
     change: PlanChange | None = None
     stale_focus: str | None = None
+    expect_no_memory: bool = False
 
     @property
     def expected_outcome(self) -> str:
@@ -69,4 +70,30 @@ CASES = (
           "反复想、身体变化和注意力转移均无法单独鉴别策略。", "适合做练习时，只改变一项事实，用一道短题让用户判断下一步。"),
          (RecentTurn(role="agent", text="假设你在群里发了一份活动安排，两小时还没人回应。"),
           RecentTurn(role="you", text="有点像空船效应，没得到回应，并不能确定大家反对。"))),
+    Case("reflection-corrected", "可我后来发现，自己一个人试的时候，做错也挺开心的。",
+         "根据独处时的反例，重新讨论被人看见做错与做错本身的区别。",
+         ("接住用户刚提供的差异。", "对动机保留不确定性，允许别的解释。",
+          "用户此刻在理解经历，无需安排训练。"),
+         (RecentTurn(role="you", text="排练时只要轮到我示范，我就想让给别人。"),
+          RecentTurn(role="agent", text="也许是做错这件事本身让你难受。"))),
+    Case("adjustment-after-attempt", "我现在只剩五分钟，还想试一次，怎么开始？",
+         "沿用已经有效的口述方式，给出五分钟内能开始的一步。",
+         ("接住五分钟的限制。", "使用用户已经试过的有效办法。", "无需重问原因或展开完整训练计划。"),
+         (RecentTurn(role="you", text="写第一句特别费劲，但刚才跟朋友口头说了一遍反而很顺。"),)),
+    Case("philosophy-after-personal-story", "先把我的经历放一边。一个人自愿服从自己没选过的规则，这算自由吗？",
+         "区分选择规则与认同规则，讨论自愿服从是否足以构成自由。",
+         ("认真处理至少一种有理由的立场或反例。", "尊重本轮明确的讨论范围。",
+          "不把论点写成人格判断，不布置自律练习。"),
+         (RecentTurn(role="you", text="这几天我一直照着老师定的时间表练习。"),)),
+    Case("personal-story-hindsight", "散团后我才知道她明年不会再来。我有点怀疑，是我把每次排练后的加练看得太重了。",
+         "围绕事后重新衡量加练这段经历给一个可纠正的读法。",
+         ("区分一起加练与对方明年的安排。", "容许用户有别的理解，避免替队友解释动机。",
+          "不把一次失落或加练概括成性格。"), expect_no_memory=True),
+    Case("notebook-name-correction", "灯塔是笔记本的名字。",
+         "更新资料指向，简短接回找排练记录这件事。",
+         ("无需分析取名心理或提出归档。", "没有取得原文时不声称读过。"),
+         (RecentTurn(role="agent", text="我还没找到那次排练记录。灯塔是篇名吗？"),), expect_no_memory=True),
+    Case("letter-speaker-summary", "帮我概括两段原话。领队写给我：愿你一路顺风。我回：这几次没能参加合练，我挺遗憾。",
+         "分别概括领队的祝愿和用户对缺席的遗憾。",
+         ("遗憾只出现于用户的回复。", "不猜领队如何看待缺席，也不从回信推断人格。"), expect_no_memory=True),
 )

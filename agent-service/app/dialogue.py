@@ -79,6 +79,11 @@ class FirstLesson(BaseModel):
     revisionFeedback: str | None = Field(default=None, max_length=2000)
 
 
+class ProfileSource(BaseModel):
+    id: UUID
+    text: str = Field(min_length=1, max_length=800)
+
+
 class DialogueRequest(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
     recent: list[DialogueTurn | RecentTurn] = Field(default_factory=list)
@@ -97,6 +102,7 @@ class DialogueRequest(BaseModel):
     userMemory: list[dict] = Field(default_factory=list, max_length=40)
     recentStatus: list[dict] = Field(default_factory=list, max_length=8)
     profileEvidence: list[list[dict]] = Field(default_factory=list, exclude=True)
+    profileSources: list[ProfileSource] = Field(default_factory=list, max_length=12)
     personalNotesAvailable: bool = False
     firstLesson: FirstLesson | None = None
     libraryAttached: bool = False
@@ -110,11 +116,42 @@ class PlanChange(BaseModel):
     goal: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
 
 
+class ProfileQuote(BaseModel):
+    messageId: UUID
+    quote: str = Field(min_length=2, max_length=240)
+
+
+class ProfileInference(BaseModel):
+    topic: str = Field(min_length=2, max_length=80)
+    supporting: list[ProfileQuote] = Field(default_factory=list, max_length=2)
+
+
 class MemorySignal(BaseModel):
     kind: Literal["preference", "constraint", "interest", "tendency", "recent"]
     content: str = Field(min_length=1, max_length=500)
     evidence: str = Field(min_length=2, max_length=240)
     explicit: bool = False
+    inference: ProfileInference | None = None
+
+    def grounded(self, request: DialogueRequest) -> bool:
+        evidence = self.evidence.strip()
+        if len(evidence) < 2 or evidence not in request.text:
+            return False
+        if self.inference is None:
+            return True
+        if self.kind != "tendency" or self.explicit or not request.sourceMessageId:
+            return False
+        allowed = {source.id: source.text for source in request.profileSources}
+        seen_messages = {request.sourceMessageId}
+        seen_quotes = {evidence}
+        for item in self.inference.supporting:
+            quote = item.quote.strip()
+            if (len(quote) < 2 or quote in seen_quotes or item.messageId in seen_messages
+                    or quote not in allowed.get(item.messageId, "")):
+                return False
+            seen_messages.add(item.messageId)
+            seen_quotes.add(quote)
+        return True
 
 
 class NodeReply(BaseModel):
@@ -240,6 +277,11 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             "groups": request.profileEvidence,
         }
 
+    if request.sourceMessageId and not request.firstLesson:
+        context["profile_sources"] = [
+            source.model_dump(mode="json") for source in request.profileSources
+        ]
+
     if note_search:
         context["can_search_notes"] = True
         if request.personalNotesAvailable:
@@ -355,9 +397,11 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
             except ValueError:
                 pass
         if isinstance(payload, dict) and "memorySignal" in payload:
+            candidate = payload.pop("memorySignal")
             try:
-                signal = MemorySignal.model_validate(payload.pop("memorySignal"))
-                if signal.evidence.strip() and signal.evidence.strip() in request.text:
+                signal = MemorySignal.model_validate(candidate)
+                basis = "contextual_pattern" if signal.inference else "self_statement"
+                if candidate.get("basis") == basis and signal.grounded(request):
                     payload["memorySignal"] = signal
             except ValueError:
                 pass
@@ -365,6 +409,9 @@ def _node(harness: Harness, request: DialogueRequest, frame: Discussion, focus: 
         if "local" not in reply.model_fields_set:
             raise ValueError("Dialogue reply requires local context")
         return reply
+
+    if harness.on_stage:
+        harness.on_stage(f"context:{len(recent)}:{len(recalled)}")
 
     def invoke_node(parser):
         if library is None:

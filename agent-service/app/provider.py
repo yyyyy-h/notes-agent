@@ -108,7 +108,7 @@ class DeepSeekProvider:
                                 body.get("usage") or {})
 
     def stream_complete(self, system: str, user: str, on_delta: Callable[[str], None],
-                        *, images: tuple[str, ...] = ()) -> Completion:
+                        *, on_reasoning: Callable[[str], None] | None = None, images: tuple[str, ...] = ()) -> Completion:
         payload = self._payload(system, user, stream=True, images=images)
         payload["stream_options"] = {"include_usage": True}
         chunks = []
@@ -128,6 +128,10 @@ class DeepSeekProvider:
                         raise LlmUnavailable("模型流式响应失败")
                     usage = event.get("usage") or usage
                     choices = event.get("choices") or []
+                    if choices and on_reasoning:
+                        reasoning = choices[0].get("delta", {}).get("reasoning_content")
+                        if isinstance(reasoning, str) and reasoning:
+                            on_reasoning(reasoning)
                     if choices and (text := choices[0].get("delta", {}).get("content")):
                         chunks.append(text)
                         on_delta(text)

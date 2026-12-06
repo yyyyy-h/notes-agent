@@ -1,12 +1,17 @@
 package com.notesagent.embedding;
 
-import com.notesagent.api.ApiException;
 import com.notesagent.notes.Note;
 import com.notesagent.notes.NoteRepository;
 import com.notesagent.tenant.TenantContext;
 import java.util.List;
 import java.util.UUID;
 import java.util.Set;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -28,7 +33,7 @@ import org.springframework.stereotype.Service;
  *   <li>**召回**：给定一段文字，返回最相近的几篇笔记。</li>
  * </ol>
  *
- * <p>失败一律 fail-closed：没有向量能力就返回空，讲解照常进行，只是没有"参考材料"。
+ * <p>向量不可用时仍可按标题和正文召回。
  */
 @Service
 public class NoteSearchService {
@@ -37,6 +42,7 @@ public class NoteSearchService {
 
     /** 召回条数上限（喂给模型的材料不要太多，否则挤掉讲解本身）。 */
     private static final int MAX_RECALL = 5;
+    private static final Pattern WORD = Pattern.compile("\\p{IsHan}+|[\\p{L}\\p{N}_&&[^\\p{IsHan}]]+");
 
     private final NoteEmbeddingRepository embeddings;
     private final NoteRepository notes;
@@ -164,14 +170,11 @@ public class NoteSearchService {
     }
 
     public List<NoteEmbeddingRepository.Hit> search(String query, int limit, boolean agentOnly) {
-        EmbeddingPort port = port();
-        if (port == null || query == null || query.isBlank()) {
-            return List.of();
-        }
+        if (query == null || query.isBlank()) return List.of();
         UUID ownerId = TenantContext.require();
-        backfill(ownerId, 50);
+        scheduleBackfill(ownerId);
         try {
-            return recall(port, ownerId, query, limit, agentOnly);
+            return recall(ownerId, query, Math.clamp(limit, 1, MAX_RECALL), agentOnly, null);
         } catch (Exception e) {
             log.warn("笔记检索失败（不影响主流程）: {}", e.getMessage());
             return List.of();
@@ -182,9 +185,7 @@ public class NoteSearchService {
         UUID owner = TenantContext.require();
         scheduleBackfill(owner);
         if (query == null || query.isBlank()) return embeddings.listByDate(owner, range, limit);
-        EmbeddingPort port = port();
-        if (port == null) throw new ApiException(503, "NOTE_SEARCH_UNAVAILABLE", "笔记检索暂不可用");
-        return embeddings.search(owner, port.embed(query).vector(), limit, false, range);
+        return recall(owner, query, limit, false, range);
     }
 
     public List<NoteEmbeddingRepository.Hit> personalByDate(NoteDateRange range, int limit) {
@@ -208,9 +209,49 @@ public class NoteSearchService {
         });
     }
 
-    private List<NoteEmbeddingRepository.Hit> recall(EmbeddingPort port, UUID owner, String query,
-                                                     int limit, boolean agentOnly) {
-        float[] vector = port.embed(query).vector();
-        return embeddings.search(owner, vector, Math.min(Math.max(limit, 1), MAX_RECALL), agentOnly);
+    private static List<String> terms(String query) {
+        var terms = new LinkedHashSet<String>();
+        var words = WORD.matcher(query.toLowerCase(Locale.ROOT));
+        while (words.find() && terms.size() < 100) {
+            String word = words.group();
+            int[] chars = word.codePoints().toArray();
+            if (chars.length > 2 && Character.UnicodeScript.of(chars[0]) == Character.UnicodeScript.HAN) {
+                for (int i = 1; i < chars.length && terms.size() < 100; i++)
+                    terms.add(new String(chars, i - 1, 2));
+            } else {
+                terms.add(word);
+            }
+        }
+        return List.copyOf(terms);
+    }
+
+    private List<NoteEmbeddingRepository.Hit> recall(UUID owner, String query, int limit,
+                                                     boolean agentOnly, NoteDateRange range) {
+        int pool = limit * 3;
+        var lexical = embeddings.keywords(owner, query, terms(query), pool, agentOnly, range);
+        var port = port();
+        if (port == null) return lexical.stream().limit(limit).toList();
+        List<NoteEmbeddingRepository.Hit> semantic;
+        try {
+            semantic = embeddings.search(owner, port.embed(query).vector(), pool, agentOnly, range);
+        } catch (RuntimeException failure) {
+            log.warn("向量召回失败，使用关键词结果: {}", failure.getClass().getSimpleName());
+            return lexical.stream().limit(limit).toList();
+        }
+        if (lexical.isEmpty()) return semantic.stream().limit(limit).toList();
+        // Reciprocal rank fusion. Weak vector neighbours cannot boost a lexical hit.
+        var hits = new LinkedHashMap<UUID, NoteEmbeddingRepository.Hit>();
+        var ranks = new LinkedHashMap<UUID, Double>();
+        for (var lane : List.of(lexical, semantic)) {
+            for (int i = 0; i < lane.size(); i++) {
+                var hit = lane.get(i);
+                hits.merge(hit.noteId(), hit, (a, b) -> a.similarity() >= b.similarity() ? a : b);
+                double weight = hit.similarity() >= 0.45 ? 1.0 / (61 + i) : 0;
+                ranks.merge(hit.noteId(), weight, Double::sum);
+            }
+        }
+        var ranked = new ArrayList<>(hits.values());
+        ranked.sort(Comparator.comparingDouble((NoteEmbeddingRepository.Hit h) -> ranks.get(h.noteId())).reversed());
+        return ranked.stream().limit(limit).toList();
     }
 }

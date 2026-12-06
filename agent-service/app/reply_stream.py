@@ -9,8 +9,12 @@ _PREFIX = re.compile(_ENVELOPE + r'"change"\s*:\s*null\s*,\s*"answer"\s*:\s*"')
 _SPECIAL = re.compile(r'["\\]')
 
 
+_APPROACH = re.compile(_ENVELOPE + r'"change"\s*:\s*null\s*,\s*"approach"\s*:\s*')
+
+
 class ReplyStream:
-    def __init__(self, emit: Callable[[str | None], None]):
+    def __init__(self, emit: Callable[[str | None], None], on_stage: Callable[[str], None] | None = None):
+        self.on_stage = on_stage
         self.emit = emit
         self.pending = ""
         self.started = False
@@ -22,6 +26,20 @@ class ReplyStream:
             return
         self.pending += chunk
         if not self.started:
+            intro = _APPROACH.match(self.pending)
+            if intro:
+                try:
+                    value, end = json.JSONDecoder().raw_decode(self.pending[intro.end():])
+                except ValueError:
+                    self.closed = len(self.pending) > 1600
+                    return
+                if not isinstance(value, str) or len(value) > 180:
+                    self.closed = True
+                    return
+                summary = " ".join(value.split())
+                if summary and self.on_stage:
+                    self.on_stage("approach:" + summary)
+                self.pending = '{"change":null' + self.pending[intro.end() + end:]
             match = _PREFIX.match(self.pending)
             if not match:
                 self.closed = len(self.pending) > 256

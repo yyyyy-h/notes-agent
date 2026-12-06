@@ -179,3 +179,5 @@ details[open] > .workspace-nav-group > svg { rotate: 90deg; }
   .workspace-shell .chat-scroll { padding-top: 22px; }
   .workspace-compact-logout { display: none; }
 }
+
+.model-reasoning p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; border-inline-start: 2px solid currentColor; padding-inline-start: 1em; }

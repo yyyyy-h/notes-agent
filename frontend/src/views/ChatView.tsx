@@ -128,10 +128,10 @@ function noteCard(id: number, draft: NoteDraft, usage?: HarnessCall[]): Extract<
   };
 }
 
-type DialogueProgress = { stages: DialogueProgressEvent[]; elapsedMs: number; receivedMs?: number; firstTextMs?: number; approach?: string };
+type DialogueProgress = { stages: DialogueProgressEvent[]; elapsedMs: number; receivedMs?: number; firstTextMs?: number; approach?: string; reasoning?: string };
 const dialogueStages: Record<DialogueStage, { label: string; detail: string }> = {
   planner: { label: '梳理问题与学习目标', detail: '规划 Agent 根据当前对话确定这轮的目标与回应重点。' },
-  node: { label: '组织回答', detail: '节点 Agent 结合当前任务与近期问答准备回复。' },
+  node: { label: '组织回答', detail: '等待模型响应。' },
   web_search: { label: '检索网页', detail: '通过 DeepSeek 搜索公开网页，获取与问题相关的资料。' },
   search_notes: { label: '检索笔记', detail: '在当前账户的笔记里查找相关资料。' },
   read_notes: { label: '核对笔记原文', detail: '读取相关笔记中的原文片段。' },
@@ -161,13 +161,23 @@ const isToolStage = (stage: DialogueStage) => stage !== 'planner' && stage !== '
 function ProgressTimeline({ stages, active = false, writing = false }: {
   stages: DialogueProgressEvent[]; active?: boolean; writing?: boolean;
 }) {
-  const steps: { stage: DialogueStage; detail: string; result?: string }[] = [];
+  const steps: { stage: DialogueStage; label?: string; detail: string; result?: string }[] = [];
   let ranTool = false;
   for (const event of stages) {
     if (isDialogueStage(event)) {
       const detail = event === 'node' && ranTool ? '结合已返回的材料继续回答。' : dialogueStages[event].detail;
       steps.push({ stage: event, detail });
       ranTool ||= isToolStage(event);
+      continue;
+    }
+    if (event.startsWith('context:')) {
+      const [, recent, recalled] = event.split(':');
+      steps.push({ stage: 'node', label: '已整理对话上下文', detail: Number(recent) || Number(recalled)
+        ? `近期消息 ${recent} 条，补充召回 ${recalled} 条。` : '本轮从你的提问开始。' });
+      continue;
+    }
+    if (event.startsWith('approach:')) {
+      steps.push({ stage: 'node', label: '本轮回答重点', detail: event.slice('approach:'.length) });
       continue;
     }
     const result = readDialogueToolResult(event);
@@ -181,11 +191,11 @@ function ProgressTimeline({ stages, active = false, writing = false }: {
       {steps.length === 0 && !writing && (
         <li><span className="thinking-step-title" aria-current={active ? 'step' : undefined}>正在准备本轮任务</span></li>
       )}
-      {steps.map(({ stage, detail, result }, index) => {
+      {steps.map(({ stage, label, detail, result }, index) => {
         const current = active && !writing && !result && index === steps.length - 1;
         return (
           <li key={index}>
-            <span className="thinking-step-title" aria-current={current ? 'step' : undefined}>{dialogueStages[stage].label}</span>
+            <span className="thinking-step-title" aria-current={current ? 'step' : undefined}>{label ?? dialogueStages[stage].label}</span>
             <p>{detail}</p>
             {isToolStage(stage) && (
               <span className="thinking-tool-result"><Wrench aria-hidden="true" size={13} />{result ?? (current ? '查询中' : '查询结果未记录')}</span>
@@ -198,8 +208,8 @@ function ProgressTimeline({ stages, active = false, writing = false }: {
   );
 }
 
-function ThinkingMessage({ label, stages = [], startedAt, children }: {
-  label: string; stages?: DialogueProgressEvent[]; startedAt?: number; children?: ReactNode;
+function ThinkingMessage({ label, stages = [], startedAt, children, reasoning }: {
+  label: string; stages?: DialogueProgressEvent[]; startedAt?: number; children?: ReactNode; reasoning?: string;
 }) {
   const [mountedAt] = useState(() => performance.now());
   const [now, setNow] = useState(mountedAt);
@@ -220,6 +230,7 @@ function ThinkingMessage({ label, stages = [], startedAt, children }: {
               <span aria-hidden="true">· </span>{Math.floor(elapsed / 1000)} 秒
             </span>
           </summary>
+          {reasoning && <details className="model-reasoning" open={children === undefined}><summary>模型思考过程</summary><p>{reasoning}</p></details>}
           <ProgressTimeline stages={stages} active writing={children !== undefined} />
         </details>
         {children}
@@ -281,10 +292,12 @@ function dialogueTimings(calls: HarnessCall[]) {
 
 function CompletedProgress({ progress, usage = [] }: { progress: DialogueProgress; usage?: HarnessCall[] }) {
   const timings = dialogueTimings(usage);
+  const stages = timings.length ? progress.stages.filter(event => event.startsWith('context:') || event.startsWith('approach:')) : progress.stages;
   return (
     <details className="thinking-summary">
       <summary><Check className="thinking-icon" aria-hidden="true" />已完成处理 · {formatDuration(progress.elapsedMs)}</summary>
-      {progress.approach && <p className="thinking-approach">{progress.approach}</p>}
+      {progress.reasoning && <div className="model-reasoning"><p>{progress.reasoning}</p></div>}
+      {progress.approach && !progress.stages.includes(`approach:${progress.approach}`) && <p className="thinking-approach">{progress.approach}</p>}
       {(timings.length > 0 || progress.receivedMs !== undefined || progress.firstTextMs !== undefined) && (
         <dl className="thinking-timings" aria-label="任务耗时">
           {timings.map(({ label, ms, detail }, index) => (
@@ -302,8 +315,8 @@ function CompletedProgress({ progress, usage = [] }: { progress: DialogueProgres
           )}
         </dl>
       )}
-      {timings.length === 0 && progress.stages.length > 0 && (
-        <ProgressTimeline stages={progress.stages} />
+      {stages.length > 0 && (
+        <ProgressTimeline stages={stages} />
       )}
     </details>
   );
@@ -399,6 +412,12 @@ export default function ChatView({
   const busy = sending || recoveringTurn;
   const [busyLabel, setBusyLabel] = useState<string>();
   const [liveStages, setLiveStages] = useState<DialogueProgressEvent[]>([]);
+  const [reasoning, setReasoning] = useState('');
+  const reasoningText = useRef('');
+  function updateReasoning(fragment: string) {
+    reasoningText.current += fragment;
+    setReasoning(reasoningText.current);
+  }
   const [preview, setPreview] = useState('');
   const [revisingPreview, setRevisingPreview] = useState(false);
   const previewText = useRef('');
@@ -707,6 +726,8 @@ export default function ChatView({
   }
 
   function finishPreview() {
+    reasoningText.current = '';
+    setReasoning('');
     if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
     previewFrame.current = null;
     previewText.current = '';
@@ -764,6 +785,7 @@ export default function ChatView({
           stages.push(stage);
           setLiveStages([...stages]);
         },
+        onReasoning: updateReasoning,
         onPreview: (delta) => {
           if (settled) return;
           if (delta?.trim()) firstTextMs ??= performance.now() - startedAt;
@@ -776,6 +798,7 @@ export default function ChatView({
         onDone: (result) => {
           if (settled) return;
           settled = true;
+          const thinking = reasoningText.current;
           finishPreview();
           const meta = result.newTerms.length > 0
             ? `本段引入新术语：${result.newTerms.join('、')}（已入队）`
@@ -788,7 +811,7 @@ export default function ChatView({
           const libraryReferences = restoredLibraryReferences(result.libraryReferences);
           const webStatus = webLookupStatus(result.toolTrace);
           const elapsedMs = performance.now() - startedAt;
-          const progress = { stages, elapsedMs, firstTextMs, receivedMs: elapsedMs };
+          const progress = { stages, elapsedMs, firstTextMs, receivedMs: elapsedMs, reasoning: thinking };
           replaceProgress({
             id, kind: 'agent', text: result.explanation, meta, references, webReferences, webStatus, diagram, lessonTermId, usage,
             progress, libraryReferences,
@@ -1115,7 +1138,8 @@ export default function ChatView({
       }, session?.sessionId, sourceMessageId, planNextMessage ? undefined : nodeModel, planNextMessage || undefined, (delta) => {
         if (delta?.trim()) firstTextMs ??= performance.now() - sentAt;
         updatePreview(delta);
-      });
+      }, updateReasoning);
+      const thinking = reasoningText.current;
       finishPreview();
       if (tracked) submittedTurns.delete(conversationId);
       const receivedAt = performance.now();
@@ -1149,7 +1173,7 @@ export default function ChatView({
         const id = nextId();
         const progress = {
           stages, elapsedMs: result.replyReadyMs ?? receivedAt - startedAt, receivedMs: receivedAt - sentAt,
-          approach: result.approach, firstTextMs,
+          approach: result.approach, reasoning: thinking, firstTextMs,
         };
         const meta = result.meta ?? (result.toolTrace?.tool === 'search_notes'
           ? noteLookupStatus(result.toolTrace.status) : undefined);
@@ -1262,7 +1286,7 @@ export default function ChatView({
           : stage === 'note' ? { ...current, detail: draftingLabel }
             : stage === 'plan' ? { ...current, detail: planningLabel }
             : { ...current, stages: [...(current.stages ?? []), stage] });
-      }, session?.sessionId, message.messageId, undefined, undefined, updatePreview);
+      }, session?.sessionId, message.messageId, undefined, undefined, updatePreview, updateReasoning);
     } catch {
       // Reconcile against the server even if the stream ended before the task.
     } finally {
@@ -1339,7 +1363,7 @@ export default function ChatView({
         {msgs.map((m) => {
           if (m.kind === 'task') {
             if (m.state === 'running') {
-              return <ThinkingMessage key={m.id} label={m.detail} startedAt={m.startedAt} stages={m.stages}>
+              return <ThinkingMessage reasoning={reasoning} key={m.id} label={m.detail} startedAt={m.startedAt} stages={m.stages}>
                 {streamingReply}
               </ThinkingMessage>;
             }
@@ -1491,7 +1515,7 @@ export default function ChatView({
           }
 
           if (m.kind === 'system' && m.pending) {
-            return <ThinkingMessage key={m.id} label={m.text} stages={liveStages}>
+            return <ThinkingMessage reasoning={reasoning} key={m.id} label={m.text} stages={liveStages}>
               {streamingReply}
             </ThinkingMessage>;
           }
@@ -1571,7 +1595,7 @@ export default function ChatView({
           );
         })}
         {(sending || streamingReply) && !hasPendingMessage && (
-          <ThinkingMessage label={busyLabel ?? thinkingLabel} stages={liveStages}>{streamingReply}</ThinkingMessage>
+          <ThinkingMessage reasoning={reasoning} label={busyLabel ?? thinkingLabel} stages={liveStages}>{streamingReply}</ThinkingMessage>
         )}
       </div>
 

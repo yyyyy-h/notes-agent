@@ -168,6 +168,51 @@ def test_saved_preferences_reach_node_without_dialogue_history():
     assert all(call.context["learning_preferences_applied"] for call in harness.invocations)
 
 
+def test_profile_inference_accepts_only_quotes_from_supplied_dialogues():
+    earlier = str(uuid4())
+    text = "我会先试用一个月再决定要不要续费"
+    quote = "做个小样再投入"
+    source = {"id": earlier, "text": quote}
+    request = DialogueRequest(text=text, sourceMessageId=uuid4(), profileSources=[source])
+    inference = {"kind": "tendency", "basis": "contextual_pattern", "content": "长期投入前倾向先试用", "evidence": text,
+                 "inference": {"topic": "投入决策", "supporting": [{"messageId": earlier, "quote": quote}]}}
+    provider = Model([json.dumps({**json.loads(reply()), "memorySignal": inference})])
+    result = respond(request, provider)
+    assert result.memorySignal is not None
+    assert result.memorySignal.inference.topic == "投入决策"
+    assert provider.inputs[0][1]["profile_sources"] == [source]
+    single = {**inference, "inference": {"topic": "投入决策", "supporting": []}}
+    provider = Model([json.dumps({**json.loads(reply()), "memorySignal": single})])
+    single_request = DialogueRequest(text=text, sourceMessageId=uuid4())
+    assert respond(single_request, provider).memorySignal.inference.supporting == []
+    assert provider.inputs[0][1]["profile_sources"] == []
+    for invalid in (
+        {**inference, "basis": "self_statement"},
+        {**inference, "explicit": True},
+        {**inference, "inference": {"topic": "投入决策", "supporting": [
+            {"messageId": earlier, "quote": "未说过的引用"},
+        ]}},
+    ):
+        provider = Model([json.dumps({**json.loads(reply()), "memorySignal": invalid})])
+        assert respond(request, provider).memorySignal is None
+
+
+def test_profile_basis_filters_unqualified_candidates_without_losing_the_answer():
+    for text, basis, keep in (
+        ("桥是文件夹的名字", None, False),
+        ("排练那天我提前离场了", "single_action", False),
+        ("队长写道：我看重配合", "third_party", False),
+        ("我选搭档时看重配合，因为失误后还能一起调整", "self_statement", True),
+    ):
+        signal = {"kind": "preference", "content": "选择搭档时看重配合", "evidence": text}
+        if basis:
+            signal["basis"] = basis
+        provider = Model([json.dumps({**json.loads(reply()), "memorySignal": signal})])
+        result = respond(DialogueRequest(text=text, sourceMessageId=uuid4()), provider)
+        assert result.answer
+        assert (result.memorySignal is not None) == keep
+
+
 def test_local_question_stays_with_node_and_keeps_shared_intent_intact():
     previous = Discussion(originalQuestion="何时该休息？", situation="", tension="原来的权衡",
                           outcome="", focus="继续还是暂停")
@@ -309,5 +354,9 @@ def test_node_receives_long_history_by_token_budget(monkeypatch):
         assert history[-1]["text"] == recent[-1]["text"]
         assert len(history) > 24
         assert len(history) < len(recent)
-        assert 300_000 <= invocation.context["history_tokens"] < invocation.context["budget"]
+        usage = invocation.context
+        remaining = usage["budget"] - usage["system_tokens"] - usage["context_tokens"] - usage["history_tokens"]
+        # Keep as many complete turns as fit after the current prompt and framing allowance.
+        next_turn = recent[-len(history) - 1]
+        assert 64 <= remaining < 64 + context_budget.turn_tokens(next_turn)
         assert invocation.context["history_truncated"]

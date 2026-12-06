@@ -66,12 +66,12 @@ export type DialogueToolStage = 'web_search' | 'search_notes' | 'read_notes' | '
   | 'search_library' | 'read_library';
 export type DialogueStage = ModelStage | DialogueToolStage;
 type ToolOutcome = 'ok' | 'empty' | 'timeout' | 'error';
-export type DialogueProgressEvent = DialogueStage | `${DialogueToolStage}:${ToolOutcome}:${number}`;
+export type DialogueProgressEvent = DialogueStage | `approach:${string}` | `context:${number}:${number}` | `${DialogueToolStage}:${ToolOutcome}:${number}`;
 
 const toolResultPattern = /^(web_search|search_notes|read_notes|search_library|read_library|lookup_prerequisite):(ok|empty|timeout|error):([0-9]{1,5})$/;
 
 export const isDialogueProgressEvent = (value: unknown): value is DialogueProgressEvent =>
-  isDialogueStage(value) || (typeof value === 'string' && toolResultPattern.test(value));
+  isDialogueStage(value) || (typeof value === 'string' && (toolResultPattern.test(value) || /^approach:.{1,180}$/u.test(value) || /^context:\d{1,5}:\d{1,5}$/.test(value)));
 
 export function readDialogueToolResult(event: DialogueProgressEvent) {
   const match = toolResultPattern.exec(event);
@@ -142,7 +142,8 @@ export async function respondToDialogue(text: string, conversationId: string | u
                                         onStage: (stage: DialogueProgressEvent | 'note' | 'plan') => void,
                                         sessionId?: string, sourceMessageId?: string,
                                         nodeModel?: NodeModelSettings, planning?: boolean,
-                                        onPreview?: (delta: string | null) => void): Promise<DialogueReply> {
+                                        onPreview?: (delta: string | null) => void,
+                                        onReasoning?: (text: string) => void): Promise<DialogueReply> {
   const token = getToken();
   const headers = new Headers({ Accept: 'text/event-stream', 'Content-Type': 'application/json' });
   if (token !== null) headers.set('Authorization', `Bearer ${token}`);
@@ -161,6 +162,7 @@ export async function respondToDialogue(text: string, conversationId: string | u
   await readEventStream(response, (event, data) => {
     const payload: unknown = JSON.parse(data);
     if (event === 'stage' && (payload === 'note' || payload === 'plan' || isDialogueProgressEvent(payload))) onStage(payload);
+    if (event === 'reasoning' && typeof payload === 'string') onReasoning?.(payload);
     if (event === 'delta' && typeof payload === 'string') onPreview?.(payload);
     if (event === 'preview-reset') onPreview?.(null);
     if (event === 'done') reply = payload as DialogueReply;
@@ -300,6 +302,7 @@ export function readTeachingDiagram(value: unknown): TeachingDiagram | undefined
 export type TeachStreamHandlers = {
   onStage?: (stage: DialogueProgressEvent) => void;
   onPreview?: (delta: string | null) => void;
+  onReasoning?: (text: string) => void;
   /** 上一稿未通过校验，服务端正在重写。 */
   onRetry?: () => void;
   /** 讲解落库后的审计：可能"被引入但没声明"的概念词（只提示） */
@@ -387,6 +390,11 @@ function handleBlock(block: string, onEvent: (event: string, data: string) => vo
 
 function handleTeachEvent(event: string, data: string, handlers: TeachStreamHandlers): void {
   try {
+    if (event === 'reasoning') {
+      const text: unknown = JSON.parse(data).text;
+      if (typeof text === 'string') handlers.onReasoning?.(text);
+      return;
+    }
     if (event === 'delta' || event === 'preview-reset') {
       const delta: unknown = event === 'delta' ? JSON.parse(data).text : null;
       if (delta === null || typeof delta === 'string') handlers.onPreview?.(delta);
@@ -805,6 +813,8 @@ export type MemoryEntry = MemoryInput & {
   id: string; state: 'candidate' | 'confirmed'; sourceNoteTitle: string | null;
   sourceMessageId: string | null; conversationId: string | null; evidence: string | null;
   expiresOn?: string | null; automatic?: boolean; superseded?: boolean;
+  profileTopic?: string | null;
+  profileSources?: { messageId: string; conversationId: string; createdAt: string; quote: string }[] | null;
 };
 export type UserMemorySettings = { entries: MemoryEntry[]; notebookIds: string[]; automaticNotebookIds?: string[] };
 export const getUserMemory = () => api<UserMemorySettings>('/api/user-memory');

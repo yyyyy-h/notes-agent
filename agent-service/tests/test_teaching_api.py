@@ -198,8 +198,11 @@ def test_dialogue_traces_are_tenant_scoped_and_exclude_prompt_text(monkeypatch):
 
     monkeypatch.setenv("TEACHING_SCENE_TOKEN", "test-gateway-token")
     monkeypatch.setattr(DeepSeekProvider, "complete", lambda self, system, prompt: Model().complete(system, prompt))
-    monkeypatch.setattr(DeepSeekProvider, "stream_complete",
-                        lambda self, system, prompt, on_delta: Model().stream_complete(system, prompt, on_delta))
+    def stream_with_reasoning(self, system, prompt, on_delta, on_reasoning):
+        on_reasoning("过程片段")
+        return Model().stream_complete(system, prompt, on_delta)
+
+    monkeypatch.setattr(DeepSeekProvider, "stream_complete", stream_with_reasoning)
     monkeypatch.setitem(app.dependency_overrides, require_store, Store)
     owner, other, request = (uuid4() for _ in range(3))
     url = "/internal/teaching/dialogue"
@@ -218,7 +221,10 @@ def test_dialogue_traces_are_tenant_scoped_and_exclude_prompt_text(monkeypatch):
 
         stream = client.post(f"{url}/stream", headers=headers, json={"text": "私人问题"})
         assert stream.status_code == 200
-        node, delta, done = map(json.loads, stream.text.splitlines())
+        context, node, reasoning, delta, done = map(json.loads, stream.text.splitlines())
+        assert reasoning == {"reasoning": "过程片段"}
+        assert "过程片段" not in json.dumps(done, ensure_ascii=False)
         assert delta == {"delta": "回答"}
+        assert context == {"stage": "context:0:0"}
         assert node == {"stage": "node"}
         assert done["result"]["answer"] == "回答"

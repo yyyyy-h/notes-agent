@@ -180,6 +180,67 @@ class ConversationTest {
     }
 
     @Test
+    void inferredProfileFromOneConversationRequiresGroundingAndConfirmation() throws Exception {
+        UUID owner = UUID.randomUUID();
+        String token = login(owner);
+        UUID current = UUID.fromString(createConversation(token));
+        UUID earlier = UUID.fromString(createConversation(token));
+        UUID earlierMessage = UUID.randomUUID();
+        UUID sameChatMessage = UUID.randomUUID();
+        UUID currentMessage = UUID.randomUUID();
+        var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        String currentText = "我会先试一个月再考虑年付";
+        String earlierText = "先做一个小样再投入";
+        String sameChatText = "先试用看看";
+        String topic = "不确定投入的决策习惯";
+        String content = "涉及持续投入时，倾向先小规模试验";
+        conversations.appendMessage(owner, earlier, earlierMessage, "you", earlierText, null);
+        conversations.appendMessage(owner, current, sameChatMessage, "you", sameChatText, null);
+        conversations.appendMessage(owner, current, currentMessage, "you", currentText, null);
+        assertThat(userMemory.profileSources(owner, current, currentMessage)).containsExactly(
+                java.util.Map.of("id", sameChatMessage.toString(), "text", sameChatText),
+                java.util.Map.of("id", earlierMessage.toString(), "text", earlierText));
+
+        var signal = objectMapper.createObjectNode().put("kind", "tendency").put("content", content)
+                .put("evidence", currentText).put("explicit", true);
+        var supporting = signal.putObject("inference").put("topic", topic)
+                .putArray("supporting").addObject();
+        supporting.put("messageId", sameChatMessage.toString()).put("quote", "这条原话不存在");
+        userMemory.recordSignal(owner, currentMessage, currentText, today, signal);
+        mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.entries.length()").value(0));
+        supporting.put("quote", sameChatText);
+        userMemory.recordSignal(owner, currentMessage, currentText, today, signal);
+        userMemory.recordSignal(owner, currentMessage, currentText, today, signal);
+        var snapshot = mvc.perform(get("/api/user-memory").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.entries.length()").value(1))
+                .andExpect(jsonPath("$.entries[0].state").value("candidate"))
+                .andExpect(jsonPath("$.entries[0].profileTopic").value(topic))
+                .andExpect(jsonPath("$.entries[0].profileSources[0].quote").value(currentText))
+                .andExpect(jsonPath("$.entries[0].profileSources[1].quote").value(sameChatText))
+                .andReturn();
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+        UUID id = UUID.fromString(objectMapper.readTree(snapshot.getResponse().getContentAsByteArray())
+                .at("/entries/0/id").asText());
+        userMemory.save(owner, id, "tendency", content, today, null);
+        assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly(content);
+
+        UUID laterMessage = UUID.randomUUID();
+        String laterText = "长期投入我先试一次，小额的可以直接决定";
+        String revised = "长期投入前会先试一次，小额支出可以直接决定";
+        conversations.appendMessage(owner, current, laterMessage, "you", laterText, null);
+        ((com.fasterxml.jackson.databind.node.ArrayNode) signal.path("inference").path("supporting")).removeAll();
+        userMemory.recordSignal(owner, laterMessage, laterText, today, signal.put("content", revised).put("evidence", laterText));
+        assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly(content);
+        var revisedSnapshot = objectMapper.valueToTree(userMemory.settings(owner));
+        UUID revisedId = UUID.fromString(revisedSnapshot.path("entries").get(0).path("id").asText());
+        userMemory.save(owner, revisedId, "tendency", revised, today, null);
+        assertThat(userMemory.confirmed(owner)).extracting(UserMemory.Entry::content).containsExactly(revised);
+        conversations.delete(owner, current);
+        assertThat(userMemory.confirmed(owner)).isEmpty();
+    }
+
+    @Test
     void detachedNoteTurnIsRestoredAndReplayingTheOriginalMessageDoesNotGenerateAgain() throws Exception {
         UUID owner = UUID.randomUUID();
         String token = login(owner);

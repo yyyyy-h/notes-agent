@@ -103,8 +103,8 @@ public class DialogueService {
                 send(emitter, "ready", Map.of());
                 var reply = respond(owner, conversation, session, text, timeZone,
                         stage -> send(emitter, "stage", stage), null, mapper.valueToTree(nodeModel),
-                        textDelta -> send(emitter, textDelta == null ? "preview-reset" : "delta",
-                                textDelta == null ? Map.of() : textDelta));
+                        new NodeReplyStream.LivePreview(textDelta -> send(emitter, textDelta == null ? "preview-reset" : "delta",
+                                textDelta == null ? Map.of() : textDelta), fragment -> send(emitter, "reasoning", fragment)));
                 send(emitter, "done", reply);
             } catch (ApiException error) {
                 send(emitter, "error", Map.of("code", error.code(), "message", error.getMessage(), "status", error.status()));
@@ -243,6 +243,10 @@ public class DialogueService {
                 && recent.getLast().get("text").equals(text)) {
             sourceMessageId = UUID.fromString(recent.getLast().get("id"));
             body.put("sourceMessageId", sourceMessageId);
+            if (conversation != null) {
+                var sources = userMemory.profileSources(owner, conversation, sourceMessageId);
+                if (!sources.isEmpty()) body.put("profileSources", sources);
+            }
             recent.removeLast();
         }
         body.put("recent", recent);

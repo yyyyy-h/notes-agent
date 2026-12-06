@@ -128,6 +128,7 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
 
   function renderEntry(entry: MemoryEntry) {
     const { sourceNoteId, conversationId } = entry;
+    const showConversationLink = conversationId && !entry.profileTopic;
     const Icon = sourceNoteId ? BookOpen : conversationId ? MessageSquare : entry.kind === 'recent' ? Clock3 : UserRound;
     const source = sourceNoteId ? entry.sourceNoteTitle ?? '来源笔记' : '来源对话';
     return (
@@ -135,15 +136,26 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
         <span className="profile-entry-icon"><Icon size={16} /></span>
         <div className="profile-entry-body">
           <div className="profile-entry-meta">
-            <span>{kinds[entry.kind]}</span>
+            <span>{entry.profileTopic || kinds[entry.kind]}</span>
             <time dateTime={entry.observedOn}>{entry.observedOn}</time>
             {entry.automatic && <span>从笔记更新</span>}
-            {entry.sourceMessageId && !conversationId && <span>来自对话</span>}
+            {entry.profileTopic ? <span>从对话推断</span> :
+              entry.sourceMessageId && !conversationId && <span>来自对话</span>}
             {entry.superseded ? <span>已被后续状态更新</span> :
               entry.expiresOn && <span>有效至 <time dateTime={entry.expiresOn}>{entry.expiresOn}</time></span>}
           </div>
           <p>{entry.content}</p>
           {entry.evidence && <blockquote>{entry.evidence}</blockquote>}
+          {!!entry.profileSources?.length && <details>
+            <summary>查看 {entry.profileSources.length} 条对话依据</summary>
+            {entry.profileSources.map(({ messageId, conversationId: sourceId, createdAt, quote }) =>
+              <blockquote key={messageId}>
+                <div>{quote}</div>
+                <button type="button" className="ghost profile-source-link" onClick={() => onOpenConversation(sourceId)}>
+                  <time dateTime={createdAt}>{new Date(createdAt).toLocaleDateString()}</time><ArrowUpRight size={14} />
+                </button>
+              </blockquote>)}
+          </details>}
           <div className="profile-entry-actions">
             {entry.state === 'candidate' && <button type="button" className="primary" disabled={locked}
               onClick={() => void mutate(() => saveUserMemory({
@@ -157,10 +169,10 @@ export default function ProfileView({ onLogout, onOpenNote, onOpenConversation }
               onClick={() => void mutate(() => removeUserMemory(entry.id))}>移除</button>
           </div>
         </div>
-        {(sourceNoteId || conversationId) && <div className="profile-entry-sources">
+        {(sourceNoteId || showConversationLink) && <div className="profile-entry-sources">
           {sourceNoteId && <button type="button" className="ghost profile-source-link"
             title={source} onClick={() => onOpenNote(sourceNoteId)}><span>{source}</span><ArrowUpRight size={14} /></button>}
-          {conversationId && <button type="button" className="ghost profile-source-link"
+          {showConversationLink && <button type="button" className="ghost profile-source-link"
             onClick={() => onOpenConversation(conversationId)}><span>来源对话</span><ArrowUpRight size={14} /></button>}
         </div>}
       </li>

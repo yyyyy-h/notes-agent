@@ -45,6 +45,7 @@ class NoteSearchTest {
     static class StubPort implements EmbeddingPort {
         @Override
         public Result embed(String text) {
+            if (text.equals("词路离线测试")) throw new IllegalStateException("synthetic embedding outage");
             float[] v = new float[1024];
             if (text.contains("幂等")) {
                 v[0] = 1f;
@@ -113,7 +114,7 @@ class NoteSearchTest {
                         .contentType(APPLICATION_JSON).content("{\"text\":\"幂等\"}"))
                         .andExpect(status().isOk()).andReturn();
                 var item = objectMapper.readTree(result.getResponse().getContentAsByteArray()).path("materials").path(0);
-                if (item.isObject()) {
+                if (item.isObject() && !item.path("summary").asText("").isBlank()) {
                     id = item.path("noteId").asText();
                     assertThat(item.path("summary").asText()).isEqualTo("末尾介绍幂等");
                     assertThat(item.path("truncated").asBoolean()).isTrue();
@@ -255,6 +256,35 @@ class NoteSearchTest {
                 .andExpect(status().isOk()).andReturn();
         token = objectMapper.readTree(r.getResponse().getContentAsString()).get("token").asText();
         return token;
+    }
+
+    @Test
+    void mixesLexicalSemanticAndBothWithoutDuplicateMaterials() throws Exception {
+        login();
+        createNote("双路", "介绍 Atlas 系统");
+        createNote("关键词", "幂等系统也使用 ATLAS");
+        createNote("向量", "只有相似含义");
+        try {
+            TenantContext.set(ownerId);
+            var hits = materials.indexedNotesForQuery("Atlas", 3, null);
+            assertThat(hits.getFirst().source()).isEqualTo("双路");
+            assertThat(hits).extracting(Material::source).containsExactlyInAnyOrder("双路", "关键词", "向量");
+        } finally {
+            TenantContext.clear();
+        }
+    }
+
+    @Test
+    void exactKeywordSurvivesAnEmbeddingOutage() throws Exception {
+        login();
+        createNote("测试", "这里有词路离线测试这个短语");
+        try {
+            TenantContext.set(ownerId);
+            assertThat(materials.indexedNotesForQuery("词路离线测试", 2, null))
+                    .extracting(Material::source).containsExactly("测试");
+        } finally {
+            TenantContext.clear();
+        }
     }
 
     private void createNote(String title, String body) throws Exception {

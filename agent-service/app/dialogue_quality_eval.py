@@ -67,7 +67,7 @@ RUBRIC = {
     },
     "node": {
         "intent": "接住用户此刻的卡点，区分已理解的部分与仍在犹豫的部分",
-        "criteria": "沿用同一场景，说明可观察条件和不同情况下的判断",
+        "criteria": "按本题验收条件推进回应：分析经历时用具体细节辨别解释，求做法时给可行步骤，讨论论点时用理由或反例检验",
         "boundary": "局部追问就地回答，核心意图变化先回应再带原话反馈",
     },
 }
@@ -189,6 +189,8 @@ def evaluate(case: Case, model: LlmProvider, judge: LlmProvider, repeat: int) ->
         node = artifacts[stage]
         if node is None:
             continue
+        if case.expect_no_memory and node.memorySignal is not None:
+            structural_failures.append(f"{stage}:unwarranted_memory")
         quote = node.change.evidence.strip() if node.change else ""
         if node.change and (not quote or quote not in case.text):
             structural_failures.append(f"{stage}:ungrounded_feedback")

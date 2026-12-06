@@ -1,5 +1,6 @@
 package com.notesagent.chat;
 
+import com.notesagent.agent.llm.NodeReplyStream;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -120,8 +121,8 @@ public class DialogueTurns {
                                 where id = ? and owner_id = ? and task_attempt = ?
                                 """, stage, turn.id(), owner, attempt));
                         send(emitter, "stage", stage);
-                    }, nodeModel, delta -> send(emitter, delta == null ? "preview-reset" : "delta",
-                            delta == null ? Map.of() : delta)) : Map.of();
+                    }, nodeModel, new NodeReplyStream.LivePreview(delta -> send(emitter, delta == null ? "preview-reset" : "delta",
+                            delta == null ? Map.of() : delta), fragment -> send(emitter, "reasoning", fragment))) : Map.of();
             if (result.containsKey("action") && !"reply".equals(result.get("action"))) {
                 send(emitter, "preview-reset", Map.of());
             }

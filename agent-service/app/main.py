@@ -11,6 +11,7 @@ import logging
 from contextlib import asynccontextmanager
 from uuid import UUID
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -21,6 +22,8 @@ from .embedding import EmbeddingUnavailable, SiliconFlowEmbedding
 from .provider import LlmProvider, LlmUnavailable
 from .study_workflow import WorkflowError
 from .teaching_api import gateway_owner, request_provider, router as teaching_router
+
+log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -109,7 +112,15 @@ def extract_note_memory(req: note_memory.NoteMemoryRequest,
                         provider: LlmProvider = Depends(get_provider)) -> note_memory.NoteMemoryResult:
     try:
         return note_memory.extract(req, provider)
-    except (LlmUnavailable, ValueError):
+    except LlmUnavailable as error:
+        cause = error.__cause__
+        if isinstance(cause, httpx.HTTPStatusError):
+            log.warning("Note memory model request failed with upstream HTTP %s", cause.response.status_code)
+        else:
+            log.warning("Note memory model request failed (%s)", type(cause or error).__name__)
+        raise HTTPException(503, "笔记记忆更新暂不可用") from None
+    except ValueError:
+        log.warning("Note memory result did not pass validation")
         raise HTTPException(503, "笔记记忆更新暂不可用") from None
 
 

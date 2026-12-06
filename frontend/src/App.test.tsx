@@ -541,6 +541,9 @@ describe('App（聊天式）', () => {
     expect(await screen.findByText('梳理问题与学习目标')).toHaveAttribute('aria-current', 'step');
     await act(async () => push('stage', 'node'));
     expect(await screen.findByText('组织回答')).toHaveAttribute('aria-current', 'step');
+    await act(async () => push('reasoning', '先看问题。'));
+    await act(async () => push('reasoning', '再核对资料。'));
+    expect(await screen.findByText('先看问题。再核对资料。')).toBeVisible();
     await act(async () => push('stage', 'web_search'));
     expect(await screen.findByText('检索网页')).toHaveAttribute('aria-current', 'step');
     const liveSummary = screen.getByText('正在思考').closest('summary')!;

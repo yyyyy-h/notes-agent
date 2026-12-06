@@ -117,6 +117,44 @@ public class NoteEmbeddingRepository {
         return listByDate(ownerId, range, limit, false);
     }
 
+    /** Literal matches over the current note, including notes awaiting vector indexing. */
+    public List<Hit> keywords(UUID owner, String query, List<String> terms, int limit,
+                              boolean agentOnly, NoteDateRange range) {
+        if (terms.isEmpty()) return List.of();
+        var args = new ArrayList<Object>();
+        args.add(query.strip());
+        args.add(terms.toArray(String[]::new));
+        args.add(owner);
+        if (range != null) {
+            args.add(Timestamp.from(range.start()));
+            args.add(Timestamp.from(range.end()));
+        }
+        args.add(limit);
+        String sql = """
+                with q as (select lower(?) as phrase, cast(? as text[]) as terms),
+                candidates as (
+                """ + NOTE_COLUMNS + "e.summary, lower(n.title) as heading, lower(" + BODY + ") as content "
+                + "from app.notes n left join app.note_embeddings e on e.note_id=n.id and e.source_hash=" + HASH
+                + " where n.owner_id=? and n.deleted_at is null and n.status='active' "
+                + (agentOnly ? "and n.source='agent' " : "") + (range == null ? "" : datePredicate(range))
+                + """
+                ), scored as (
+                    select c.*, case
+                        when heading = phrase then 1.0
+                        when strpos(heading, phrase) > 0 then 0.98
+                        when strpos(content, phrase) > 0 then 0.95
+                        else matches.coverage end as sim
+                    from candidates c cross join q cross join lateral (
+                        select avg(case when strpos(heading, term) > 0 then 0.90
+                                        when strpos(content, term) > 0 then 0.80 else 0 end) as coverage
+                        from unnest(q.terms) term
+                    ) matches
+                )
+                select * from scored where sim >= 0.45 order by sim desc, updated_at desc, id limit ?
+                """;
+        return tenantJdbc.inTenant(owner, jdbc -> jdbc.query(sql, NoteEmbeddingRepository::mapHit, args.toArray()));
+    }
+
     public List<Hit> listByDate(UUID ownerId, NoteDateRange range, int limit, boolean personal) {
         return tenantJdbc.inTenant(ownerId, jdbc -> jdbc.query(
                 NOTE_COLUMNS + "e.summary, 1.0 as sim from app.notes n "
